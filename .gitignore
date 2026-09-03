@@ -1,0 +1,22 @@
+# python build/runtime droppings
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# large artifacts never enter git -- they live on cluster scratch (see docs/DATA.md)
+data/
+results/
+*.npy
+*.npz
+
+# the demo's tiny bundled dataset IS shipped -- negation must follow the *.npz rule
+!demo/dataset/*.npz
+
+# editors / OS
+.vscode/
+.idea/
+.DS_Store
+*.swp
