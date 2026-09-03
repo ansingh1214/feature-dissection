@@ -12,6 +12,7 @@ store binary values.
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 
 import numpy as np
@@ -110,6 +111,47 @@ class Problem:
     def n_literals(self) -> int:
         """Number of (position, token-type) indicators that survived screening."""
         return self.X.shape[1]
+
+    def to_npz(self, path) -> None:
+        """Save the whole problem as one .npz; fit needs nothing else."""
+        d = dict(feature=self.feature, y=self.y, indicators=self.indicators,
+                 basis=json.dumps(self.basis))
+        d.update(_csr_arrays("X", self.X))
+        for name, p in (("tune", self.tune), ("test", self.test)):
+            d.update(_csr_arrays(f"{name}_X", p.X))
+            d[f"{name}_y"] = p.y
+            d[f"{name}_scalars"] = np.array([p.w_pos, p.w_neg, p.n_pos, p.n])
+        np.savez_compressed(path, **d)
+
+    @classmethod
+    def from_npz(cls, path) -> "Problem":
+        """Load a problem saved by to_npz."""
+        with np.load(path) as d:
+            pools = {}
+            for name in ("tune", "test"):
+                w_pos, w_neg, n_pos, n = d[f"{name}_scalars"]
+                pools[name] = EvalPool(
+                    X=_csr_from(f"{name}_X", d), y=d[f"{name}_y"],
+                    w_pos=float(w_pos), w_neg=float(w_neg),
+                    n_pos=int(n_pos), n=int(n))
+            return cls(feature=int(d["feature"]), X=_csr_from("X", d),
+                       y=d["y"], indicators=d["indicators"],
+                       tune=pools["tune"], test=pools["test"],
+                       basis=json.loads(str(d["basis"])))
+
+
+def _csr_arrays(prefix, X):
+    """CSR pieces of X under prefixed keys, for npz storage."""
+    return {f"{prefix}_data": X.data, f"{prefix}_indices": X.indices,
+            f"{prefix}_indptr": X.indptr,
+            f"{prefix}_shape": np.asarray(X.shape)}
+
+
+def _csr_from(prefix, d):
+    """Rebuild a CSR matrix saved by _csr_arrays."""
+    return sp.csr_matrix((d[f"{prefix}_data"], d[f"{prefix}_indices"],
+                          d[f"{prefix}_indptr"]),
+                         shape=tuple(d[f"{prefix}_shape"]))
 
 
 def _check_design(X: sp.csr_matrix, y: np.ndarray, name: str) -> None:

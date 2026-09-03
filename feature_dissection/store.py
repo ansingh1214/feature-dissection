@@ -8,6 +8,7 @@ factory (factory.py, make_problem).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -132,6 +133,16 @@ class Store:
         if not include_bos:
             m &= ~self.bos_mask
         return int(m.sum())
+
+    def alphabet_hash(self):
+        """sha256 (16 hex chars) of the shipped vocab; "" without one."""
+        if not hasattr(self, "_alphabet_hash"):
+            if self.vocab:
+                payload = json.dumps(self.vocab, sort_keys=True).encode()
+                self._alphabet_hash = hashlib.sha256(payload).hexdigest()[:16]
+            else:
+                self._alphabet_hash = ""
+        return self._alphabet_hash
 
 
 def _load_corpus(tok_dir, n_shards, train_frac, tune_frac):
