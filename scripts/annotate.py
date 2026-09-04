@@ -19,6 +19,7 @@ Usage:
   python scripts/annotate.py --merge --index-dir <index> --out-dir results/census_t015
 """
 import argparse
+import csv
 import json
 import multiprocessing as mp
 import os
@@ -265,15 +266,18 @@ def do_merge(args, start):
     with open(out / "annotations.jsonl", "w") as f:
         for r in records:
             f.write(json.dumps(r) + "\n")
-    with open(out / "annotations.csv", "w") as f:
-        f.write("feature,status,test_f1,precision,recall,lift,tune_f1,"
-                "n_nonzero,best_lam,off,predicate\n")
+    with open(out / "annotations.csv", "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["feature", "status", "test_f1", "precision", "recall",
+                    "lift", "tune_f1", "n_nonzero", "best_lam", "off",
+                    "predicate"])
         for r in records:
-            pred = render_predicate(r, vocab, n_sym, W)
-            f.write(f"{r['feature']},{r['status']},{r['test_f1']:.6f},"
-                    f"{r['precision']:.6f},{r['recall']:.6f},"
-                    f"{r['lift']:.4f},{r['tune_f1']:.6f},{r['n_nonzero']},"
-                    f"{r['best_lam']:.6g},{r['off']:.6g},\"{pred}\"\n")
+            w.writerow([r["feature"], r["status"], f"{r['test_f1']:.6f}",
+                        f"{r['precision']:.6f}", f"{r['recall']:.6f}",
+                        f"{r['lift']:.4f}", f"{r['tune_f1']:.6f}",
+                        r["n_nonzero"], f"{r['best_lam']:.6g}",
+                        f"{r['off']:.6g}",
+                        render_predicate(r, vocab, n_sym, W)])
 
     ok = [r for r in records if r["status"] == "ok"]
     f1s = np.array([r["test_f1"] for r in ok])
