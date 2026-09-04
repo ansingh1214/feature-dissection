@@ -37,7 +37,10 @@ class Record:
     Attributes:
         feature: SAE feature id.
         status: "ok"; "no_enriched_literal" when lambda_max <= 0;
-            "null_model" when no lambda produced a nonzero rule.
+            "null_model" when no lambda produced a nonzero rule. The census
+            driver adds "skipped" (below the positive floors or an empty
+            screen) and "error", with the reason in note.
+        note: Reason for a degenerate status; "" otherwise.
         basis: Copied from the Problem.
         n_screened: Literal count after screening.
         n_train_pos: Positive count in the train design.
@@ -68,6 +71,7 @@ class Record:
 
     feature: int
     status: str = "ok"
+    note: str = ""
     basis: dict = field(default_factory=dict)
     n_screened: int = 0
     n_train_pos: int = 0

@@ -1,0 +1,315 @@
+#!/usr/bin/env python3
+"""The census: annotate SAE features against a store, resumably, at scale.
+
+One process = one producer (GPU engine or CPU factory) + a pool of fit
+workers. Problems stream to the workers with a bounded backlog; records
+land in shards/feat_XXXXXX-XXXXXX.jsonl as they finish. Each shard opens
+with a header line carrying the basis and fit settings; a resume compares
+its header against the current run and refuses to mix bases. Node-level
+parallelism is external: run one process per GPU with --shard i
+--shard-mod N (see jobs/annotate_node.sh).
+
+--merge reads the shards back, validates one shared basis, and writes
+annotations.jsonl, annotations.csv (predicates rendered from the index's
+alphabet), summary.json, and manifest.json.
+
+Usage:
+  python scripts/annotate.py --index-dir <index> --tok-dir <toks> -t 0.15 \\
+      --band-exclude --engine gpu --out-dir results/census_t015
+  python scripts/annotate.py --merge --index-dir <index> --out-dir results/census_t015
+"""
+import argparse
+import json
+import multiprocessing as mp
+import os
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+
+from feature_dissection.factory import FactoryConfig, basis, make_problem
+from feature_dissection.fit import Record, fit
+from feature_dissection.provenance import log_provenance
+from feature_dissection.store import Store
+
+SHARD_SIZE = 256
+
+
+def parse_args():
+    p = argparse.ArgumentParser(description="census over SAE features")
+    p.add_argument("--index-dir", required=True)
+    p.add_argument("--tok-dir", default="data/text/shards_pile500m")
+    p.add_argument("--out-dir", required=True)
+    p.add_argument("--merge", action="store_true")
+    p.add_argument("-t", type=float, default=None,
+                   help="firing level (no default forces the decision)")
+    p.add_argument("--W", type=int, default=512)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--band-exclude", action="store_true")
+    p.add_argument("--sae", default="", help="SAE identity for the basis; "
+                   "defaults to the index meta's sae block")
+    p.add_argument("--alphabet", default="", help="alphabet name for the "
+                   "basis; defaults to the index meta's alphabet name")
+    p.add_argument("--solver", default="activeset",
+                   choices=["activeset", "lbfgsb"])
+    p.add_argument("--n-lam", type=int, default=75)
+    p.add_argument("--lam-min-ratio", type=float, default=1e-5)
+    p.add_argument("--features", type=int, nargs=2, default=None,
+                   help="feature range [start, end); default all")
+    p.add_argument("--shard", type=int, default=0)
+    p.add_argument("--shard-mod", type=int, default=1,
+                   help="process features with f %% shard-mod == shard")
+    p.add_argument("--engine", default="cpu", choices=["cpu", "gpu"])
+    p.add_argument("--gpu", type=int, default=0)
+    p.add_argument("--fit-workers", type=int, default=24)
+    p.add_argument("--backlog", type=int, default=64)
+    for name, default in [("n-train-pos", 4000), ("n-tune-pos", 2000),
+                          ("n-test-pos", 4000), ("neg-ratio", 40),
+                          ("neg-cap", 200_000), ("neg-per-tune-pos", 40),
+                          ("tune-neg-floor", 500_000),
+                          ("neg-per-test-pos", 40),
+                          ("test-neg-floor", 1_000_000)]:
+        p.add_argument(f"--{name}", type=int, default=default)
+    a = p.parse_args()
+    if not a.merge and a.t is None:
+        p.error("-t is required (the firing level defines the task)")
+    return a
+
+
+def factory_config(args, store):
+    sae = args.sae or json.dumps(store.meta.get("sae", ""), sort_keys=True)
+    alphabet = (args.alphabet
+                or store.meta.get("alphabet", {}).get("name", "")
+                or store.manifest.get("model", ""))
+    return FactoryConfig(
+        t=args.t, W=args.W, seed=args.seed, band_exclude=args.band_exclude,
+        sae=sae, alphabet=alphabet,
+        n_train_pos=args.n_train_pos, n_tune_pos=args.n_tune_pos,
+        n_test_pos=args.n_test_pos, neg_ratio=args.neg_ratio,
+        neg_cap=args.neg_cap, neg_per_tune_pos=args.neg_per_tune_pos,
+        tune_neg_floor=args.tune_neg_floor,
+        neg_per_test_pos=args.neg_per_test_pos,
+        test_neg_floor=args.test_neg_floor)
+
+
+class ShardWriter:
+    """Append-only jsonl shards with a basis header and resume support."""
+
+    def __init__(self, shard_dir, header):
+        self.dir = Path(shard_dir)
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.header = header
+        self.done = set()
+        self._handles = {}
+        for p in sorted(self.dir.glob("feat_*.jsonl")):
+            with open(p) as f:
+                first = json.loads(f.readline())
+                if first.get("shard_header") != 1:
+                    raise SystemExit(f"{p}: missing shard header")
+                if first["basis"] != header["basis"] or \
+                        first["fit"] != header["fit"]:
+                    raise SystemExit(
+                        f"{p}: basis/fit mismatch with this run -- refusing "
+                        f"to resume into a different basis")
+                for line in f:
+                    self.done.add(json.loads(line)["feature"])
+
+    def _handle(self, feature):
+        lo = (feature // SHARD_SIZE) * SHARD_SIZE
+        path = self.dir / f"feat_{lo:06d}-{lo + SHARD_SIZE - 1:06d}.jsonl"
+        h = self._handles.get(path)
+        if h is None:
+            fresh = not path.exists()
+            h = open(path, "a")
+            if fresh:
+                h.write(json.dumps(dict(shard_header=1, **self.header)) + "\n")
+            self._handles[path] = h
+        return h
+
+    def write(self, rec: dict):
+        h = self._handle(rec["feature"])
+        h.write(json.dumps(rec) + "\n")
+        h.flush()
+        self.done.add(rec["feature"])
+
+    def close(self):
+        for h in self._handles.values():
+            h.close()
+
+
+def _worker_init():
+    os.environ["OMP_NUM_THREADS"] = "1"
+
+
+def _fit_job(problem, solver, n_lam, lam_min_ratio):
+    rec = fit(problem, solver=solver, n_lam=n_lam,
+              lam_min_ratio=lam_min_ratio)
+    return rec.to_dict()
+
+
+def run_census(args, start):
+    t0 = time.time()
+    store = Store.open(args.index_dir, args.tok_dir)
+    cfg = factory_config(args, store)
+    header = dict(basis=basis(store, cfg),
+                  fit=dict(solver=args.solver, n_lam=args.n_lam,
+                           lam_min_ratio=args.lam_min_ratio),
+                  budget=dict(n_train_pos=cfg.n_train_pos,
+                              n_tune_pos=cfg.n_tune_pos,
+                              n_test_pos=cfg.n_test_pos))
+    writer = ShardWriter(Path(args.out_dir) / "shards", header)
+
+    lo, hi = args.features or (0, store.n_features)
+    features = [f for f in range(lo, hi)
+                if f % args.shard_mod == args.shard and f not in writer.done]
+    n_resumed = sum(1 for f in range(lo, hi)
+                    if f % args.shard_mod == args.shard) - len(features)
+    if n_resumed:
+        print(f"[SKIP] {n_resumed} features already in shards")
+    print(f"census: {len(features)} features, engine={args.engine}, "
+          f"solver={args.solver}, {args.fit_workers} fit workers")
+
+    # the pool must fork BEFORE any CUDA context exists in this process
+    pool = mp.Pool(args.fit_workers, initializer=_worker_init)
+    engine = None
+    if args.engine == "gpu":
+        from feature_dissection.engine import CensusEngine
+        engine = CensusEngine(store, gpu=args.gpu)
+
+    pools, outstanding, counts = {}, {}, {"ok": 0, "other": 0}
+
+    def drain(block):
+        while outstanding:
+            ready = [f for f, r in outstanding.items() if r.ready()]
+            if not ready and not block and len(outstanding) < args.backlog:
+                return
+            if not ready:
+                time.sleep(0.05)
+                continue
+            for f in ready:
+                try:
+                    rec = outstanding.pop(f).get()
+                except Exception as e:
+                    rec = Record(feature=f, status="error", note=str(e),
+                                 basis=dict(header["basis"])).to_dict()
+                counts["ok" if rec["status"] == "ok" else "other"] += 1
+                writer.write(rec)
+            if not block:
+                return
+
+    for f in features:
+        try:
+            problem = make_problem(store, f, cfg, pools=pools, engine=engine)
+        except ValueError as e:
+            writer.write(Record(feature=f, status="skipped", note=str(e),
+                                basis=dict(header["basis"])).to_dict())
+            counts["other"] += 1
+            continue
+        outstanding[f] = pool.apply_async(
+            _fit_job, (problem, args.solver, args.n_lam, args.lam_min_ratio))
+        if engine is not None:
+            engine.trim()
+        drain(block=False)
+    drain(block=True)
+    pool.close()
+    pool.join()
+    writer.close()
+
+    elapsed = time.time() - t0
+    print(f"\n  annotated ok: {counts['ok']}  degenerate: {counts['other']}  "
+          f"wall: {elapsed:.0f}s")
+    log_provenance(
+        script_name="annotate", args=args,
+        inputs={"index_dir": args.index_dir, "tok_dir": args.tok_dir},
+        outputs={"shard_dir": str(Path(args.out_dir) / "shards")},
+        summary=(f"{counts['ok']} ok / {counts['other']} degenerate of "
+                 f"{len(features)}, engine={args.engine}, "
+                 f"solver={args.solver}, {elapsed:.0f}s"),
+        extra={"basis": header["basis"]}, start_time=start)
+
+
+def render_predicate(rec, vocab, n_sym, W, top=10):
+    """Human-readable rule from global literal ids and the alphabet."""
+    parts = []
+    for cell in rec["indicators"][:top]:
+        sym, off = cell % n_sym, cell // n_sym - W
+        name = vocab.get(str(sym), f"?{sym}")
+        parts.append(f"{name}@{off:+d}")
+    return " | ".join(parts)
+
+
+def do_merge(args, start):
+    shard_dir = Path(args.out_dir) / "shards"
+    header, records = None, {}
+    for p in sorted(shard_dir.glob("feat_*.jsonl")):
+        with open(p) as f:
+            first = json.loads(f.readline())
+            if header is None:
+                header = first
+            elif (first["basis"], first["fit"]) != \
+                    (header["basis"], header["fit"]):
+                raise SystemExit(f"{p}: mixed basis across shards -- refusing "
+                                 f"to merge")
+            for line in f:
+                r = json.loads(line)
+                records[r["feature"]] = r
+    if header is None:
+        raise SystemExit(f"no shards in {shard_dir}")
+    records = [records[f] for f in sorted(records)]
+    vocab_p = Path(args.index_dir) / "vocab.json"
+    vocab = json.loads(vocab_p.read_text()) if vocab_p.exists() else {}
+    n_sym, W = header["basis"]["n_sym"], header["basis"]["W"]
+
+    out = Path(args.out_dir)
+    with open(out / "annotations.jsonl", "w") as f:
+        for r in records:
+            f.write(json.dumps(r) + "\n")
+    with open(out / "annotations.csv", "w") as f:
+        f.write("feature,status,test_f1,precision,recall,lift,tune_f1,"
+                "n_nonzero,best_lam,off,predicate\n")
+        for r in records:
+            pred = render_predicate(r, vocab, n_sym, W)
+            f.write(f"{r['feature']},{r['status']},{r['test_f1']:.6f},"
+                    f"{r['precision']:.6f},{r['recall']:.6f},"
+                    f"{r['lift']:.4f},{r['tune_f1']:.6f},{r['n_nonzero']},"
+                    f"{r['best_lam']:.6g},{r['off']:.6g},\"{pred}\"\n")
+
+    ok = [r for r in records if r["status"] == "ok"]
+    f1s = np.array([r["test_f1"] for r in ok])
+    by_status = {}
+    for r in records:
+        by_status[r["status"]] = by_status.get(r["status"], 0) + 1
+    summary = dict(
+        n_records=len(records), by_status=by_status,
+        f1_mean=float(f1s.mean()) if f1s.size else 0.0,
+        f1_median=float(np.median(f1s)) if f1s.size else 0.0,
+        tiers={t: int((f1s >= t).sum()) for t in (0.5, 0.8, 0.9)})
+    (out / "summary.json").write_text(json.dumps(summary, indent=2))
+    (out / "manifest.json").write_text(json.dumps(
+        dict(header, merged_utc=start.isoformat(), **summary), indent=2))
+
+    print(f"  merged {len(records)} records -> {out}")
+    print(f"  ok: {len(ok)}  f1 median: {summary['f1_median']:.4f}  "
+          f"tiers: {summary['tiers']}")
+    log_provenance(
+        script_name="annotate_merge", args=args,
+        inputs={"shard_dir": str(shard_dir)},
+        outputs={k: str(out / k) for k in
+                 ("annotations.jsonl", "annotations.csv", "summary.json")},
+        summary=(f"{len(records)} records, {len(ok)} ok, "
+                 f"median F1 {summary['f1_median']:.4f}"),
+        extra=summary, start_time=start)
+
+
+def main():
+    start = datetime.now(timezone.utc)
+    args = parse_args()
+    if args.merge:
+        do_merge(args, start)
+    else:
+        run_census(args, start)
+
+
+if __name__ == "__main__":
+    main()

@@ -168,9 +168,11 @@ def _eval_pool(store, split, cfg, pools):
     return pools[key]
 
 
-def _pool_design(store, split, cfg, si, pools):
+def _pool_design(store, split, cfg, si, pools, engine=None):
     """(pool, CSR design of the full pool vs si); window cells are cached."""
     pool = _eval_pool(store, split, cfg, pools)
+    if engine is not None:
+        return pool, engine.pool_design(split, pool, cfg.W, si, seed=cfg.seed)
     A = store.alphabet_size
     key = ("flat", split, int(cfg.seed), cfg.W)
     if key not in pools:
@@ -189,7 +191,7 @@ def _pool_design(store, split, cfg, si, pools):
         shape=(pool.size, si.size))
 
 
-def _basis(store, cfg):
+def basis(store, cfg):
     """The passport: what a record's numbers mean."""
     return dict(sae=cfg.sae, alphabet=cfg.alphabet,
                 alphabet_hash=store.alphabet_hash(),
@@ -200,7 +202,8 @@ def _basis(store, cfg):
                 nnz_slots=store.meta.get("nnz_slots"))
 
 
-def make_problem(store, feature, cfg: FactoryConfig, *, pools=None) -> Problem:
+def make_problem(store, feature, cfg: FactoryConfig, *, pools=None,
+                 engine=None) -> Problem:
     """Build the Problem for one feature.
 
     Args:
@@ -209,11 +212,17 @@ def make_problem(store, feature, cfg: FactoryConfig, *, pools=None) -> Problem:
         cfg: The construction dials.
         pools: Optional dict reused across calls to share the eval-negative
             pools and their cached window cells; None draws them fresh.
+        engine: Optional GPU data plane (engine.CensusEngine) with
+            integer-identical outputs; None runs the CPU functions here.
 
     Raises:
         ValueError: Too few positives, or an empty screen.
     """
     pools = {} if pools is None else pools
+    wcc = (engine.window_cell_counts if engine
+           else lambda r, W: window_cell_counts(store, r, W))
+    bscr = (engine.build_screened if engine
+            else lambda r, W, si_: build_screened(store, r, W, si_))
     pos = store.firing_positions(feature, cfg.t)
     sp_of = store.split_of_pos[pos]
     trp_f, tup_f, tep_f = (pos[sp_of == s] for s in (TRAIN, TUNE, TEST))
@@ -237,7 +246,7 @@ def make_problem(store, feature, cfg: FactoryConfig, *, pools=None) -> Problem:
     tup = _subsample(rng, tup_f, cfg.n_tune_pos)
     tep = _subsample(rng, tep_f, cfg.n_test_pos)
 
-    cells, counts, n_valid = window_cell_counts(store, trp, cfg.W)
+    cells, counts, n_valid = wcc(trp, cfg.W)
     si = poisson_screen(cells, counts, store.symbol_frequency(), trp.size,
                         cfg.W, store.alphabet_size, alpha=cfg.alpha,
                         n_valid=n_valid if cfg.corrected_null else None)
@@ -245,17 +254,15 @@ def make_problem(store, feature, cfg: FactoryConfig, *, pools=None) -> Problem:
         raise ValueError(f"feature {feature}: empty screen at W={cfg.W}, "
                          f"t={cfg.t}")
 
-    X = sp.vstack([build_screened(store, trp, cfg.W, si),
-                   build_screened(store, trn, cfg.W, si)]).tocsr()
+    X = sp.vstack([bscr(trp, cfg.W, si), bscr(trn, cfg.W, si)]).tocsr()
     y = np.concatenate([np.ones(trp.size), np.zeros(trn.size)])
     full = {TRAIN: trp_f.size, TUNE: tup_f.size, TEST: tep_f.size}
     ev = {}
     for split, p in ((TUNE, tup), (TEST, tep)):
-        pool, Xpool = _pool_design(store, split, cfg, si, pools)
+        pool, Xpool = _pool_design(store, split, cfg, si, pools, engine)
         ins = np.clip(np.searchsorted(exc, pool), 0, exc.size - 1)
         kept = exc[ins] != pool
-        Xs = sp.vstack([build_screened(store, p, cfg.W, si),
-                        Xpool[kept]]).tocsr()
+        Xs = sp.vstack([bscr(p, cfg.W, si), Xpool[kept]]).tocsr()
         popn = store.population(split) - n_band[split]
         n_keep = int(kept.sum())
         ev[split] = EvalPool(
@@ -264,4 +271,4 @@ def make_problem(store, feature, cfg: FactoryConfig, *, pools=None) -> Problem:
             w_neg=(popn - full[split]) / n_keep if n_keep else 0.0,
             n_pos=int(full[split]), n=int(popn))
     return Problem(feature=int(feature), X=X, y=y, indicators=si,
-                   tune=ev[TUNE], test=ev[TEST], basis=_basis(store, cfg))
+                   tune=ev[TUNE], test=ev[TEST], basis=basis(store, cfg))
