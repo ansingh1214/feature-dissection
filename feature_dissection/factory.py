@@ -14,6 +14,7 @@ from .problem import EvalPool, Problem
 from .store import TRAIN, TUNE, TEST
 
 _MIN_TRAIN, _MIN_TUNE = 10, 5
+SCREEN = "poisson"  # the one screen implemented; basis reads this, not a literal
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,8 @@ class FactoryConfig:
             the negatives, the pools, and the populations.
         sae: SAE identity string for the basis.
         alphabet: Alphabet name for the basis.
+        symbol_layer: Symbol-layer name for the basis; "" runs the corpus
+            alphabet alone.
     """
 
     t: float
@@ -55,6 +58,7 @@ class FactoryConfig:
     band_exclude: bool = False
     sae: str = ""
     alphabet: str = ""
+    symbol_layer: str = ""
 
 
 def poisson_screen(cells, counts, freq, n_pos, W, alphabet_size, *,
@@ -76,7 +80,7 @@ def poisson_screen(cells, counts, freq, n_pos, W, alphabet_size, *,
 
 
 def sample_neg(rng, store, split, n, exclude_sorted):
-    """Uniform non-BOS split positions outside exclude_sorted, n of them."""
+    """Uniform target-eligible split positions outside exclude_sorted, n of them."""
     if n <= 0:
         return np.empty(0, dtype=np.int64)
     ok = store.target_ok
@@ -125,9 +129,12 @@ def basis(store, cfg):
     """The passport: what a record's numbers mean."""
     return dict(sae=cfg.sae, alphabet=cfg.alphabet,
                 alphabet_hash=store.alphabet_hash(),
-                n_sym=store.alphabet_size, W=cfg.W, t=cfg.t,
+                symbol_layer=cfg.symbol_layer,
+                symbol_layer_hash=store.layer.hash(),
+                n_sym=store.alphabet_size, n_base=store.layer.n_base,
+                W=cfg.W, t=cfg.t,
                 rf=store.meta.get("rf", ""), band_exclude=cfg.band_exclude,
-                screen="poisson",
+                screen=SCREEN,
                 null="corrected" if cfg.corrected_null else "uncorrected",
                 nnz_slots=store.meta.get("nnz_slots"))
 

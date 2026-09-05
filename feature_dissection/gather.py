@@ -1,10 +1,5 @@
 """Window gathers: one code path for numpy and cupy.
 
-Gather serves the factory's three data-plane needs — per-literal counts for
-the screen, binary designs over screened literals, and the cached eval-pool
-designs — from corpus arrays held in the array module it was built with.
-xp=numpy is the reference; xp=cupy is the same code on a device (requires
-the [gpu] extra). Every output is a numpy/scipy object either way.
 """
 from __future__ import annotations
 
@@ -15,7 +10,7 @@ from .problem import encode_literal
 
 
 class Gather:
-    """Corpus arrays on one array module, plus the pool window-cell caches."""
+    """Corpus arrays on one array module."""
 
     def __init__(self, store, xp=np, batch_rows=None, match_chunk=100_000_000):
         self.xp = xp
@@ -23,7 +18,11 @@ class Gather:
         self.match_chunk = match_chunk
         self.n_positions = store.n_positions
         self.alphabet_size = store.alphabet_size
-        self.tokens = xp.asarray(store.tokens)
+        self.layer = store.layer
+        # the corpus stream is read only on its own fast path; a layer run
+        # keeps the device for the layer's arrays instead
+        self.tokens = (xp.asarray(store.tokens)
+                       if self.layer.is_corpus_stream else None)
         self.doc_lo = xp.asarray(
             store.doc_starts[store.doc_of_pos].astype(np.int32))
         self.doc_hi = xp.asarray(
@@ -41,7 +40,8 @@ class Gather:
 
     def _cells(self, positions, W):
         """Yield (base_row, row_idx, flat_cell, valid) batches of in-document
-        window cells around the given positions."""
+        window cells around the given positions. valid counts window slots;
+        under a multi-symbol layer one slot can yield several cells."""
         xp = self.xp
         off = xp.arange(-W, W + 1, dtype=xp.int64)
         rows = xp.asarray(np.asarray(positions), dtype=xp.int64)
@@ -50,9 +50,15 @@ class Gather:
             ap = r[:, None] + off[None, :]
             valid = ((ap >= self.doc_lo[r][:, None])
                      & (ap < self.doc_hi[r][:, None]))
-            toks = self.tokens[xp.clip(ap, 0, self.n_positions - 1)]
             ri, cpos = xp.nonzero(valid)
-            flat = encode_literal(cpos, toks[ri, cpos], self.alphabet_size)
+            if self.layer.is_corpus_stream:
+                toks = self.tokens[xp.clip(ap, 0, self.n_positions - 1)]
+                flat = encode_literal(cpos, toks[ri, cpos],
+                                      self.alphabet_size)
+            else:
+                owner, syms = self.layer.expand(ap[ri, cpos], xp)
+                flat = encode_literal(cpos[owner], syms, self.alphabet_size)
+                ri = ri[owner]
             yield i, ri, flat, valid
 
     def cell_counts(self, positions, W):
@@ -116,8 +122,15 @@ class Gather:
             pg = xp.asarray(np.asarray(pool), dtype=xp.int64)
             lo = self.doc_lo[pg].astype(xp.int64)
             hi = self.doc_hi[pg].astype(xp.int64)
-            total = int((xp.minimum(pg + W, hi - 1)
-                         - xp.maximum(pg - W, lo) + 1).sum())
+            lo_c = xp.maximum(pg - W, lo)
+            hi_c = xp.minimum(pg + W, hi - 1)
+            if self.layer.is_corpus_stream:
+                total = int((hi_c - lo_c + 1).sum())
+            else:
+                # starts is the prefix sum of per-position symbol counts, so
+                # the pair count over a window is one subtraction
+                _, starts = self.layer._arrays(xp)
+                total = int((starts[hi_c + 1] - starts[lo_c]).sum())
             rows_buf = xp.empty(total, xp.int32)
             flat_buf = xp.empty(total, xp.int32)
             off = 0

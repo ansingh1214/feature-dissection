@@ -42,6 +42,8 @@ def parse_args():
     p = argparse.ArgumentParser(description="census over SAE features")
     p.add_argument("--index-dir", required=True)
     p.add_argument("--tok-dir", default="data/text/shards_pile500m")
+    p.add_argument("--symbol-dir", default="",
+                   help="symbol layer over the corpus; default: none")
     p.add_argument("--out-dir", required=True)
     p.add_argument("--merge", action="store_true")
     p.add_argument("-t", type=float, default=None,
@@ -86,7 +88,7 @@ def factory_config(args, store):
                 or store.manifest.get("model", ""))
     return FactoryConfig(
         t=args.t, W=args.W, seed=args.seed, band_exclude=args.band_exclude,
-        sae=sae, alphabet=alphabet,
+        sae=sae, alphabet=alphabet, symbol_layer=store.layer.name,
         n_train_pos=args.n_train_pos, n_tune_pos=args.n_tune_pos,
         n_test_pos=args.n_test_pos, neg_ratio=args.neg_ratio,
         neg_cap=args.neg_cap, neg_per_tune_pos=args.neg_per_tune_pos,
@@ -152,7 +154,8 @@ def _fit_job(problem, solver, n_lam, lam_min_ratio):
 
 def run_census(args, start):
     t0 = time.time()
-    store = Store.open(args.index_dir, args.tok_dir)
+    store = Store.open(args.index_dir, args.tok_dir,
+                       args.symbol_dir or None)
     cfg = factory_config(args, store)
     header = dict(basis=basis(store, cfg),
                   fit=dict(solver=args.solver, n_lam=args.n_lam,
@@ -261,7 +264,7 @@ def do_merge(args, start):
         raise SystemExit(f"no shards in {shard_dir}")
     records = [records[f] for f in sorted(records)]
     from feature_dissection.store import read_alphabet
-    vocab = read_alphabet(args.tok_dir)["symbols"]
+    vocab = read_alphabet(args.symbol_dir or args.tok_dir)["symbols"]
     n_sym, W = header["basis"]["n_sym"], header["basis"]["W"]
 
     out = Path(args.out_dir)

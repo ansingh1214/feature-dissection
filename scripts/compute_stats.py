@@ -25,7 +25,7 @@ import numpy as np
 from feature_dissection.provenance import log_provenance
 from feature_dissection.store import read_alphabet, shard_paths, target_mask
 
-L0_CAP = 4096  # histogram tail bucket; true L0 never approaches this here
+L0_CAP = 4096  # histogram tail bucket
 
 
 def parse_args():

@@ -21,3 +21,4 @@ legacy/
 .idea/
 .DS_Store
 *.swp
+configs/

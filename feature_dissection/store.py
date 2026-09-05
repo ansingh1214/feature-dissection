@@ -113,7 +113,7 @@ class Store:
 
     def __init__(self, *, tokens, doc_starts, doc_ends, doc_of_pos,
                  split_of_pos, target_ok, arrays, meta, manifest,
-                 symbols, non_target, alpha_hash):
+                 symbols, non_target, alpha_hash, layer):
         self.tokens = tokens
         self.doc_starts, self.doc_ends = doc_starts, doc_ends
         self.doc_of_pos, self.split_of_pos = doc_of_pos, split_of_pos
@@ -122,14 +122,15 @@ class Store:
         self._a = arrays
         self.n_features = int(arrays["postings_starts"].size) - 1
         self.symbols, self.non_target = symbols, non_target
-        self.alphabet_size = len(symbols)
+        self.layer = layer
+        self.alphabet_size = layer.n_sym
         self.meta, self.manifest = meta, manifest
         self._alphabet_hash = alpha_hash
         self._freq = None
 
     @classmethod
-    def open(cls, index_dir, tok_dir):
-        """Load a store"""
+    def open(cls, index_dir, tok_dir, symbol_dir=None):
+        """Load a store; symbol_dir adds a symbol layer over the corpus."""
         index_dir, tok_dir = Path(index_dir), Path(tok_dir)
         manifest = json.loads((tok_dir / "manifest.json").read_text())
         meta = json.loads((index_dir / "meta.json").read_text())
@@ -158,9 +159,21 @@ class Store:
             raise ValueError(
                 f"meta records n_features={meta['n_features']} but "
                 f"postings_starts implies {n_feat}")
+        from .symbols import SymbolLayer
+        if symbol_dir is None:
+            layer = SymbolLayer.from_tokens(corpus["tokens"], alphabet,
+                                            arrays["occ_pos"],
+                                            arrays["occ_starts"])
+        else:
+            layer = SymbolLayer.load(symbol_dir)
+            if layer.n_positions != meta["n_rows"]:
+                raise ValueError(
+                    f"symbol layer covers {layer.n_positions} positions but "
+                    f"the index has {meta['n_rows']}")
         return cls(arrays=arrays, meta=meta, manifest=manifest,
                    symbols=alphabet["symbols"],
-                   non_target=alphabet["non_target"], alpha_hash=h, **corpus)
+                   non_target=alphabet["non_target"], alpha_hash=h,
+                   layer=layer, **corpus)
 
     def rf(self, feature) -> float:
         """Firing floor of a feature in stored value space."""
@@ -179,15 +192,18 @@ class Store:
 
     def occurrences(self, symbol):
         """Sorted token positions carrying the symbol."""
-        s, e = self._a["occ_starts"][symbol:symbol + 2]
-        return np.asarray(self._a["occ_pos"][s:e])
+        s, e = self.layer.occ_starts[symbol:symbol + 2]
+        return np.asarray(self.layer.occ_pos[s:e])
 
     def symbol_frequency(self):
-        """P(symbol present at a train-split position), per symbol."""
+        """P(symbol present at a train-split position), per symbol.
+
+        The denominator is the position count: presence rates are restricted
+        to the allowed symbols, never renormalized over them.
+        """
         if self._freq is None:
             m = self.split_of_pos == TRAIN
-            counts = np.bincount(self.tokens[m],
-                                 minlength=self.alphabet_size)
+            counts = self.layer.counts_over(m)
             self._freq = counts.astype(np.float64) / int(m.sum())
         return self._freq
 

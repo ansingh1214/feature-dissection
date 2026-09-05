@@ -39,7 +39,9 @@ def _write_toy(tmp_path):
     tokens = np.array(all_tokens)
     h = write_alphabet(tok_dir, [f"t{i}" for i in range(VOCAB)],
                        non_target=[BOS])
-    write_token_manifest(tok_dir, n_shards=8)
+    write_token_manifest(
+        tok_dir, n_shards=8,
+        shard_details=[{"shard": s, "n_tokens": 144} for s in range(8)])
 
     bos = tokens == BOS
     prev = np.concatenate([[0], tokens[:-1]])
