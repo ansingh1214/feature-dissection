@@ -28,7 +28,7 @@ def test_census_run_resume_merge(tmp_path):
     r = _run(tmp_path, ARGS)
     assert r.returncode == 0, r.stderr
 
-    shard = tmp_path / "census" / "shards" / "feat_000000-000255.jsonl"
+    shard = tmp_path / "census" / "shards" / "feat_000000-000255.s0.jsonl"
     lines = [json.loads(x) for x in shard.read_text().splitlines()]
     assert lines[0]["shard_header"] == 1
     assert lines[0]["basis"]["t"] == 0.0 and "version" in lines[0]["code"]
@@ -81,6 +81,6 @@ def test_construction_failure_is_error(tmp_path):
         {"n_positions": int(n), "n_sym": 51, "n_base": 50, "one_hot": False, "name": "dup"}))
     r = _run(tmp_path, ARGS + ["--symbol-dir", str(layer)])
     assert r.returncode == 0, r.stderr
-    shard = tmp_path / "census" / "shards" / "feat_000000-000255.jsonl"
+    shard = tmp_path / "census" / "shards" / "feat_000000-000255.s0.jsonl"
     rec = json.loads(shard.read_text().splitlines()[1])
     assert rec["status"] == "error" and "binary" in rec["note"]

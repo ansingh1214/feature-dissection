@@ -1,8 +1,10 @@
 #!/bin/bash
-# One census node: one annotate.py process per GPU, features split by shard-mod.
-# Parameterized by env; everything else rides annotate.py's own defaults.
+# One census node: N_GPU GPUs, PER_GPU annotate.py processes on each, features
+# split by shard-mod. Parameterized by env; everything else rides annotate.py's
+# own defaults.
 #   INDEX_DIR=... TOK_DIR=... OUT_DIR=... T=0.15 EXTRA="--band-exclude" \
 #     sbatch jobs/annotate_node.sh
+# The SBATCH lines are one site's (a 4-GPU Grace Hopper node); edit for yours.
 #SBATCH --account=bhww-dtai-gh
 #SBATCH --partition=ghx4
 #SBATCH --nodes=1
@@ -17,14 +19,17 @@ set -a; . .env; set +a
 export OMP_NUM_THREADS=1
 
 N_GPU=${N_GPU:-4}
-SHARD0=${SHARD0:-0}          # multi-node: node k passes SHARD0=$((k * N_GPU))
-SHARD_MOD=${SHARD_MOD:-$N_GPU}
+PER_GPU=${PER_GPU:-1}        # census processes per GPU
+SHARD0=${SHARD0:-0}          # multi-node: node k passes SHARD0=$((k * N_GPU * PER_GPU))
+SHARD_MOD=${SHARD_MOD:-$((N_GPU * PER_GPU))}
 
 for g in $(seq 0 $((N_GPU - 1))); do
-  python scripts/annotate.py \
-    --index-dir "$INDEX_DIR" --tok-dir "$TOK_DIR" --out-dir "$OUT_DIR" \
-    -t "$T" --engine gpu --gpu "$g" \
-    --shard $((SHARD0 + g)) --shard-mod "$SHARD_MOD" \
-    ${EXTRA:-} &
+  for k in $(seq 0 $((PER_GPU - 1))); do
+    python scripts/annotate.py \
+      --index-dir "$INDEX_DIR" --tok-dir "$TOK_DIR" --out-dir "$OUT_DIR" \
+      -t "$T" --engine gpu --gpu "$g" \
+      --shard $((SHARD0 + g * PER_GPU + k)) --shard-mod "$SHARD_MOD" \
+      ${EXTRA:-} &
+  done
 done
 wait

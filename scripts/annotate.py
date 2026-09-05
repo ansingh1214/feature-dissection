@@ -3,9 +3,10 @@
 
 One process = one producer (a Gather on cupy or numpy) + a pool of fit
 workers. Problems stream to the workers with a bounded backlog; records
-land in shards/feat_XXXXXX-XXXXXX.jsonl as they finish. Each shard opens
-with a header line carrying the basis and fit settings; a resume compares
-its header against the current run and refuses to mix bases. Node-level
+land in shards/feat_XXXXXX-XXXXXX.sI.jsonl as they finish, one file family
+per process I so processes never share a file. Each shard opens with a
+header line carrying the basis and fit settings; a resume compares every
+header against the current run and refuses to mix bases. Node-level
 parallelism is external: run one process per GPU with --shard i
 --shard-mod N (see jobs/annotate_node.sh).
 
@@ -93,12 +94,15 @@ def factory_config(args):
 
 
 class ShardWriter:
-    """Append-only jsonl shards with a basis header and resume support."""
+    """Append-only jsonl shards with a basis header and resume support.
+    Files are named by feature range and by the writing process's shard id,
+    so concurrent processes never append to the same file."""
 
-    def __init__(self, shard_dir, header):
+    def __init__(self, shard_dir, header, shard):
         self.dir = Path(shard_dir)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.header = header
+        self.shard = int(shard)
         self.done = set()
         self._handles = {}
         for p in sorted(self.dir.glob("feat_*.jsonl")):
@@ -116,7 +120,8 @@ class ShardWriter:
 
     def _handle(self, feature):
         lo = (feature // SHARD_SIZE) * SHARD_SIZE
-        path = self.dir / f"feat_{lo:06d}-{lo + SHARD_SIZE - 1:06d}.jsonl"
+        path = self.dir / (f"feat_{lo:06d}-{lo + SHARD_SIZE - 1:06d}"
+                           f".s{self.shard}.jsonl")
         h = self._handles.get(path)
         if h is None:
             fresh = not path.exists()
@@ -156,7 +161,7 @@ def run_census(args, start):
                   fit=dict(solver=args.solver, n_lam=args.n_lam,
                            lam_min_ratio=args.lam_min_ratio),
                   code=dict(version=__version__, git=git_hash()))
-    writer = ShardWriter(Path(args.out_dir) / "shards", header)
+    writer = ShardWriter(Path(args.out_dir) / "shards", header, args.shard)
 
     lo, hi = args.features or (0, store.n_features)
     features = [f for f in range(lo, hi)
