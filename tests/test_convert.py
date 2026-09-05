@@ -17,7 +17,7 @@ OLD_NAMES = {"postings_pos.npy": "idx_rows.npy",
 
 
 def _legacy_copy(idx_dir, legacy_dir):
-    """A pre-canonical index: old array names, passport-free meta."""
+    """A pre-canonical index: old array names, meta without the SAE block."""
     legacy_dir.mkdir()
     for p in idx_dir.iterdir():
         shutil.copy2(p, legacy_dir / OLD_NAMES.get(p.name, p.name))
@@ -51,7 +51,7 @@ def test_relabel_and_check(tmp_path):
     r2 = _convert(tmp_path, ["--relabel",
                              "--index-dir", str(tmp_path / "legacy_idx"),
                              "--out-dir", str(tmp_path / "og2")])
-    assert r2.returncode != 0 and "blank passports" in r2.stderr
+    assert r2.returncode != 0 and "required" in r2.stderr
 
     r3 = _convert(tmp_path, ["--check",
                              "--index-dir", str(tmp_path / "og")])
