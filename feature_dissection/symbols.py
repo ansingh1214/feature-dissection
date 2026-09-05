@@ -99,10 +99,12 @@ class SymbolLayer:
         s = starts[positions]
         counts = starts[positions + 1] - s
         total = int(counts.sum())
-        owner = xp.repeat(xp.arange(positions.size), counts)
-        cum = xp.concatenate([xp.zeros(1, dtype=xp.int64),
-                              xp.cumsum(counts)])[:-1]
-        idx = s[owner] + (xp.arange(total) - cum[owner])
+        # owner of each expanded slot by searchsorted on the running ends;
+        # cupy's repeat does not take a device array of counts
+        ends = xp.cumsum(counts)
+        span = xp.arange(total)
+        owner = xp.searchsorted(ends, span, side="right")
+        idx = s[owner] + (span - (ends - counts)[owner])
         return owner, ids[idx]
 
     def counts_over(self, mask):

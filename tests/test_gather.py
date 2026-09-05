@@ -156,3 +156,17 @@ def test_cupy_parity(tmp_path):
     pool = fires[:100]
     assert (g_np.pool_design(1, 1, pool, W, si)
             != g_cp.pool_design(1, 1, pool, W, si)).nnz == 0
+    # the same on a multi-symbol layer: the expand path the corpus stream
+    # never takes
+    store.layer = _mark_layer(store)
+    store.alphabet_size = 51
+    g_np, g_cp = Gather(store), Gather(store, xp=cp)
+    c1, n1, v1 = g_np.cell_counts(fires, W)
+    c2, n2, v2 = g_cp.cell_counts(fires, W)
+    np.testing.assert_array_equal(c1, c2)
+    np.testing.assert_array_equal(n1, n2)
+    np.testing.assert_array_equal(v1, v2)
+    si = c1[1::3]
+    assert (g_np.design(fires, W, si) != g_cp.design(fires, W, si)).nnz == 0
+    assert (g_np.pool_design(1, 1, pool, W, si)
+            != g_cp.pool_design(1, 1, pool, W, si)).nnz == 0
