@@ -9,6 +9,7 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.stats import poisson
 
+from .gather import Gather
 from .problem import EvalPool, Problem
 from .store import TRAIN, TUNE, TEST
 
@@ -56,40 +57,6 @@ class FactoryConfig:
     alphabet: str = ""
 
 
-def make_windows(store, positions, W):
-    """int32 [n, 2W+1] window of symbol ids; out-of-document slots = -1."""
-    positions = np.asarray(positions, dtype=np.int64)
-    off = np.arange(-W, W + 1, dtype=np.int64)
-    ap = positions[:, None] + off[None, :]
-    d = store.doc_of_pos[positions]
-    v = ((ap >= store.doc_starts[d][:, None])
-         & (ap < store.doc_ends[d][:, None]))
-    out = store.tokens[np.clip(ap, 0, store.tokens.size - 1)]
-    out[~v] = -1
-    return out
-
-
-def window_cell_counts(store, positions, W, batch_size=20_000):
-    """Per-literal counts over the windows -> (cells, counts, n_valid)."""
-    A = store.alphabet_size
-    us, cs = [], []
-    n_valid = np.zeros(2 * W + 1, dtype=np.int64)
-    for i in range(0, len(positions), batch_size):
-        wins = make_windows(store, positions[i:i + batch_size], W)
-        valid = wins >= 0
-        n_valid += valid.sum(axis=0)
-        ri, cp = np.nonzero(valid)
-        flat = cp.astype(np.int64) * A + wins[ri, cp]
-        uf, pc = np.unique(flat, return_counts=True)
-        us.append(uf)
-        cs.append(pc)
-    allu = np.concatenate(us)
-    uf, inv = np.unique(allu, return_inverse=True)
-    counts = np.bincount(inv, weights=np.concatenate(cs).astype(np.float64),
-                         minlength=uf.size).astype(np.int64)
-    return uf, counts, n_valid
-
-
 def poisson_screen(cells, counts, freq, n_pos, W, alphabet_size, *,
                    alpha=0.05, n_valid=None):
     """Bonferroni-corrected Poisson screen -> sorted surviving cells.
@@ -126,26 +93,6 @@ def sample_neg(rng, store, split, n, exclude_sorted):
     return out[:n]
 
 
-def build_screened(store, positions, W, si, batch_size=20_000):
-    """Binary CSR [len(positions), len(si)] over the surviving literals."""
-    A, ns = store.alphabet_size, si.size
-    allr, allc = [], []
-    ro = 0
-    for i in range(0, len(positions), batch_size):
-        wins = make_windows(store, positions[i:i + batch_size], W)
-        ri, cp = np.nonzero(wins >= 0)
-        flat = cp.astype(np.int64) * A + wins[ri, cp]
-        ins = np.clip(np.searchsorted(si, flat), 0, max(ns - 1, 0))
-        ok = si[ins] == flat if ns else np.zeros(flat.size, bool)
-        allr.append(ri[ok].astype(np.int32) + ro)
-        allc.append(ins[ok].astype(np.int32))
-        ro += wins.shape[0]
-    rows = np.concatenate(allr) if allr else np.empty(0, np.int32)
-    cols = np.concatenate(allc) if allc else np.empty(0, np.int32)
-    return sp.csr_matrix((np.ones(rows.size, dtype=np.float32), (rows, cols)),
-                         shape=(len(positions), ns))
-
-
 def _subsample(rng, arr, n):
     """Seeded subsample without replacement, sorted; consumes the stream only
     when it actually subsamples."""
@@ -168,27 +115,10 @@ def _eval_pool(store, split, cfg, pools):
     return pools[key]
 
 
-def _pool_design(store, split, cfg, si, pools, engine=None):
-    """(pool, CSR design of the full pool vs si); window cells are cached."""
+def _pool_design(store, split, cfg, si, pools, gather):
+    """(pool positions, CSR design of the full pool vs si)."""
     pool = _eval_pool(store, split, cfg, pools)
-    if engine is not None:
-        return pool, engine.pool_design(split, pool, cfg.W, si, seed=cfg.seed)
-    A = store.alphabet_size
-    key = ("flat", split, int(cfg.seed), cfg.W)
-    if key not in pools:
-        rr, cc = [], []
-        for i in range(0, pool.size, 20_000):
-            wins = make_windows(store, pool[i:i + 20_000], cfg.W)
-            ri, cp = np.nonzero(wins >= 0)
-            rr.append((ri + i).astype(np.int64))
-            cc.append(cp.astype(np.int64) * A + wins[ri, cp])
-        pools[key] = (np.concatenate(rr), np.concatenate(cc))
-    rows, flat = pools[key]
-    ins = np.clip(np.searchsorted(si, flat), 0, max(si.size - 1, 0))
-    ok = si[ins] == flat if si.size else np.zeros(flat.size, bool)
-    return pool, sp.csr_matrix(
-        (np.ones(int(ok.sum()), np.float32), (rows[ok], ins[ok])),
-        shape=(pool.size, si.size))
+    return pool, gather.pool_design(split, cfg.seed, pool, cfg.W, si)
 
 
 def basis(store, cfg):
@@ -203,7 +133,7 @@ def basis(store, cfg):
 
 
 def make_problem(store, feature, cfg: FactoryConfig, *, pools=None,
-                 engine=None) -> Problem:
+                 gather=None) -> Problem:
     """Build the Problem for one feature.
 
     Args:
@@ -211,18 +141,15 @@ def make_problem(store, feature, cfg: FactoryConfig, *, pools=None,
         feature: SAE feature id.
         cfg: The construction dials.
         pools: Optional dict reused across calls to share the eval-negative
-            pools and their cached window cells; None draws them fresh.
-        engine: Optional GPU data plane (engine.CensusEngine) with
-            integer-identical outputs; None runs the CPU functions here.
+            pools; None draws them fresh.
+        gather: A Gather to run the window work; None builds a numpy one.
 
     Raises:
         ValueError: Too few positives, or an empty screen.
     """
     pools = {} if pools is None else pools
-    wcc = (engine.window_cell_counts if engine
-           else lambda r, W: window_cell_counts(store, r, W))
-    bscr = (engine.build_screened if engine
-            else lambda r, W, si_: build_screened(store, r, W, si_))
+    if gather is None:
+        gather = Gather(store)
     pos = store.firing_positions(feature, cfg.t)
     sp_of = store.split_of_pos[pos]
     trp_f, tup_f, tep_f = (pos[sp_of == s] for s in (TRAIN, TUNE, TEST))
@@ -246,7 +173,7 @@ def make_problem(store, feature, cfg: FactoryConfig, *, pools=None,
     tup = _subsample(rng, tup_f, cfg.n_tune_pos)
     tep = _subsample(rng, tep_f, cfg.n_test_pos)
 
-    cells, counts, n_valid = wcc(trp, cfg.W)
+    cells, counts, n_valid = gather.cell_counts(trp, cfg.W)
     si = poisson_screen(cells, counts, store.symbol_frequency(), trp.size,
                         cfg.W, store.alphabet_size, alpha=cfg.alpha,
                         n_valid=n_valid if cfg.corrected_null else None)
@@ -254,15 +181,16 @@ def make_problem(store, feature, cfg: FactoryConfig, *, pools=None,
         raise ValueError(f"feature {feature}: empty screen at W={cfg.W}, "
                          f"t={cfg.t}")
 
-    X = sp.vstack([bscr(trp, cfg.W, si), bscr(trn, cfg.W, si)]).tocsr()
+    X = sp.vstack([gather.design(trp, cfg.W, si),
+                   gather.design(trn, cfg.W, si)]).tocsr()
     y = np.concatenate([np.ones(trp.size), np.zeros(trn.size)])
     full = {TRAIN: trp_f.size, TUNE: tup_f.size, TEST: tep_f.size}
     ev = {}
     for split, p in ((TUNE, tup), (TEST, tep)):
-        pool, Xpool = _pool_design(store, split, cfg, si, pools, engine)
+        pool, Xpool = _pool_design(store, split, cfg, si, pools, gather)
         ins = np.clip(np.searchsorted(exc, pool), 0, exc.size - 1)
         kept = exc[ins] != pool
-        Xs = sp.vstack([bscr(p, cfg.W, si), Xpool[kept]]).tocsr()
+        Xs = sp.vstack([gather.design(p, cfg.W, si), Xpool[kept]]).tocsr()
         popn = store.population(split) - n_band[split]
         n_keep = int(kept.sum())
         ev[split] = EvalPool(

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The census: annotate SAE features against a store, resumably, at scale.
 
-One process = one producer (GPU engine or CPU factory) + a pool of fit
+One process = one producer (a Gather on cupy or numpy) + a pool of fit
 workers. Problems stream to the workers with a bounded backlog; records
 land in shards/feat_XXXXXX-XXXXXX.jsonl as they finish. Each shard opens
 with a header line carrying the basis and fit settings; a resume compares
@@ -31,6 +31,7 @@ import numpy as np
 
 from feature_dissection.factory import FactoryConfig, basis, make_problem
 from feature_dissection.fit import Record, fit
+from feature_dissection.gather import Gather
 from feature_dissection.provenance import log_provenance
 from feature_dissection.store import Store
 
@@ -173,10 +174,12 @@ def run_census(args, start):
 
     # the pool must fork BEFORE any CUDA context exists in this process
     pool = mp.Pool(args.fit_workers, initializer=_worker_init)
-    engine = None
     if args.engine == "gpu":
-        from feature_dissection.engine import CensusEngine
-        engine = CensusEngine(store, gpu=args.gpu)
+        import cupy as cp
+        cp.cuda.Device(args.gpu).use()
+        gather = Gather(store, xp=cp)
+    else:
+        gather = Gather(store)
 
     pools, outstanding, counts = {}, {}, {"ok": 0, "other": 0}
 
@@ -201,7 +204,7 @@ def run_census(args, start):
 
     for f in features:
         try:
-            problem = make_problem(store, f, cfg, pools=pools, engine=engine)
+            problem = make_problem(store, f, cfg, pools=pools, gather=gather)
         except ValueError as e:
             writer.write(Record(feature=f, status="skipped", note=str(e),
                                 basis=dict(header["basis"])).to_dict())
@@ -209,8 +212,7 @@ def run_census(args, start):
             continue
         outstanding[f] = pool.apply_async(
             _fit_job, (problem, args.solver, args.n_lam, args.lam_min_ratio))
-        if engine is not None:
-            engine.trim()
+        gather.trim()
         drain(block=False)
     drain(block=True)
     pool.close()

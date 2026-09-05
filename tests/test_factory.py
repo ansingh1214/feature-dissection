@@ -69,15 +69,16 @@ def test_planted_literal_survives_and_wins(tmp_path):
 
 
 def test_deterministic_and_pools_shared(tmp_path):
+    from feature_dissection.gather import Gather
     store, _, _ = _write_toy(tmp_path)
-    pools = {}
-    a = make_problem(store, 0, CFG, pools=pools)
+    pools, g = {}, Gather(store)
+    a = make_problem(store, 0, CFG, pools=pools, gather=g)
     b = make_problem(store, 0, CFG, pools={})
     np.testing.assert_array_equal(a.indicators, b.indicators)
     np.testing.assert_array_equal(a.y, b.y)
     assert (a.X != b.X).nnz == 0 and (a.test.X != b.test.X).nnz == 0
     assert (a.tune.w_pos, a.tune.w_neg) == (b.tune.w_pos, b.tune.w_neg)
-    assert ("pool", 1, 1) in pools and ("flat", 2, 1, W) in pools
+    assert ("pool", 1, 1) in pools and (2, 1, W) in g._pool_cache
 
 
 def test_npz_round_trip(tmp_path):

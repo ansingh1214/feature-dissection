@@ -154,6 +154,12 @@ def _csr_from(prefix, d):
                          shape=tuple(d[f"{prefix}_shape"]))
 
 
+def encode_literal(position_index, symbol, alphabet_size):
+    """Literal id for a symbol at window slot position_index (= offset + W).
+    Works elementwise on arrays of any array module."""
+    return position_index * alphabet_size + symbol
+
+
 def _check_design(X: sp.csr_matrix, y: np.ndarray, name: str) -> None:
     """Structural checks shared by the train design and the eval pools."""
     if not sp.isspmatrix_csr(X):
