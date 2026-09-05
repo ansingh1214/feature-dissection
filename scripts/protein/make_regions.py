@@ -251,8 +251,9 @@ def main():
         n_prot += 1
 
     total = sum(write_regions(out_dir, s, per_shard[s]) for s in range(n_shards))
-    (out_dir / "symbols.json").write_text(json.dumps(
-        [name for name, _ in sorted(symbols.items(), key=lambda kv: kv[1])]))
+    (out_dir / "symbols.json").write_text(json.dumps(dict(
+        symbols=[name for name, _ in sorted(symbols.items(),
+                                            key=lambda kv: kv[1])])))
     meta = dict(source=str(args.tsv), n_shards=n_shards, n_symbols=len(symbols),
                 n_regions=total, n_proteins=n_prot,
                 min_instances=args.min_instances,
