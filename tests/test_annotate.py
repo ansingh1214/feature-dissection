@@ -47,4 +47,4 @@ def test_census_run_resume_merge(tmp_path):
     assert summary["by_status"] == {"ok": 1}
     assert summary["tiers"]["0.5"] == 1 or summary["tiers"].get(0.5) == 1
     csv = (tmp_path / "census" / "annotations.csv").read_text()
-    assert "?7@-1" in csv  # the planted literal, rendered without a vocab
+    assert "t7@-1" in csv  # the planted literal, rendered from the alphabet

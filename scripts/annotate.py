@@ -260,8 +260,8 @@ def do_merge(args, start):
     if header is None:
         raise SystemExit(f"no shards in {shard_dir}")
     records = [records[f] for f in sorted(records)]
-    vocab_p = Path(args.index_dir) / "vocab.json"
-    vocab = json.loads(vocab_p.read_text()) if vocab_p.exists() else {}
+    from feature_dissection.store import read_alphabet
+    vocab = read_alphabet(args.tok_dir)["symbols"]
     n_sym, W = header["basis"]["n_sym"], header["basis"]["W"]
 
     out = Path(args.out_dir)

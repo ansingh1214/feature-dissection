@@ -6,10 +6,11 @@ BOS, truncates to --max-len, drops documents shorter than --min-tokens, and
 writes balanced document-level shards. One document == one sequence: split
 by shard is split by document, and a window never crosses a document.
 
-Also writes alphabet.json: symbol id -> token piece, taken from the model's
-tokenizer.json via id_to_token (piece-level, whitespace markers preserved;
-decode() would normalize them away). The token directory is self-describing:
-stream, boundaries, manifest, alphabet.
+Also writes the structured alphabet.json: symbol id -> token piece, taken
+from the model's tokenizer.json via id_to_token (piece-level, whitespace
+markers preserved; decode() would normalize them away), with BOS declared
+non_target. The token directory is self-describing: stream, boundaries,
+manifest, alphabet.
 
 Defaults reproduce the headline Pile-500M corpus. The default tokenizer
 source is the ungated unsloth mirror; its tokenizer is byte-identical to
@@ -35,6 +36,7 @@ from huggingface_hub import hf_hub_download
 from transformers import AutoTokenizer
 
 from feature_dissection.provenance import log_provenance
+from feature_dissection.store import write_alphabet, write_token_manifest
 
 # tokenizer regressions here poisoned rendered predicates once; ids are Gemma-2
 GEMMA_SPOT_CHECKS = [(612, "▁{"), (235282, "{"), (818, "get"),
@@ -65,20 +67,19 @@ def parse_args():
     return p.parse_args()
 
 
-def write_alphabet(out_dir, model):
-    """alphabet.json from the model's tokenizer.json; returns symbol count."""
+def tokenizer_symbols(model):
+    """Symbol names from the model's tokenizer.json, indexed by id."""
     from tokenizers import Tokenizer
     t = Tokenizer.from_file(hf_hub_download(model, "tokenizer.json"))
     n = t.get_vocab_size()
-    alphabet = {str(i): t.id_to_token(i) for i in range(n)}
+    symbols = {str(i): t.id_to_token(i) for i in range(n)}
     if "gemma-2" in model:
         assert n == 256000, f"gemma-2 vocab is 256000, got {n}"
         for tid, want in GEMMA_SPOT_CHECKS:
-            got = alphabet[str(tid)]
+            got = symbols[str(tid)]
             assert got == want, \
                 f"tokenizer regression: id {tid} -> {got!r}, want {want!r}"
-    (out_dir / "alphabet.json").write_text(json.dumps(alphabet))
-    return n
+    return symbols
 
 
 def _doc_hash(ids):
@@ -177,8 +178,10 @@ def main():
     print(f"Loading tokenizer {args.model}...")
     tok = AutoTokenizer.from_pretrained(args.model)
     bos_id = tok.bos_token_id
-    n_sym = write_alphabet(out_dir, args.model)
-    print(f"  vocab={n_sym}  bos_id={bos_id}  alphabet.json written")
+    symbols = tokenizer_symbols(args.model)
+    alpha_hash = write_alphabet(out_dir, symbols, non_target=[bos_id])
+    print(f"  alphabet: {len(symbols)} symbols, non_target=[{bos_id}], "
+          f"hash {alpha_hash}")
 
     print(f"Streaming {args.dataset} -> {args.target_tokens:,} tokens...")
     docs, total, n_seen, n_short = collect_docs(args, tok, bos_id)
@@ -193,17 +196,12 @@ def main():
                                    shard_docs[s], docs)
         details.append({"shard": s, "n_docs": n_doc, "n_tokens": n_tok})
 
-    manifest = {
-        "dataset": args.dataset, "split": args.split, "model": args.model,
-        "bos_id": int(bos_id), "special_ids": sorted(tok.all_special_ids),
-        "vocab_size": int(n_sym), "max_len": args.max_len,
-        "min_tokens": args.min_tokens, "n_shards": args.n_shards,
-        "seed": args.seed, "n_docs": len(docs), "n_tokens": total,
-        "n_streamed": n_seen, "n_short_skipped": n_short,
-        "one_doc_per_sequence": True, "bos_prepended": True,
-        "shard_details": details,
-    }
-    (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    write_token_manifest(
+        out_dir, n_shards=args.n_shards, dataset=args.dataset,
+        split=args.split, model=args.model, max_len=args.max_len,
+        min_tokens=args.min_tokens, seed=args.seed, n_docs=len(docs),
+        n_tokens=total, n_streamed=n_seen, n_short_skipped=n_short,
+        one_doc_per_sequence=True, shard_details=details)
 
     counts = [d["n_tokens"] for d in details]
     print(f"\n  docs: {len(docs):,}  tokens: {total:,}  shards: {args.n_shards} "
@@ -216,7 +214,7 @@ def main():
                  "manifest": str(out_dir / "manifest.json"),
                  "alphabet": str(out_dir / "alphabet.json")},
         summary=(f"{len(docs):,} docs, {total:,} tokens, "
-                 f"{args.n_shards} shards, alphabet {n_sym} symbols"),
+                 f"{args.n_shards} shards, alphabet {len(symbols)} symbols"),
         extra={"n_docs": len(docs), "n_tokens": total},
         start_time=start)
 

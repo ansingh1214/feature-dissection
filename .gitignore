@@ -9,6 +9,7 @@ dist/
 # large artifacts never enter git -- they live on cluster scratch (see docs/DATA.md)
 data/
 results/
+legacy/
 *.npy
 *.npz
 

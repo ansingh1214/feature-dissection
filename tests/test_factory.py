@@ -6,7 +6,7 @@ import numpy as np
 from feature_dissection.factory import FactoryConfig, make_problem
 from feature_dissection.fit import fit
 from feature_dissection.problem import Problem
-from feature_dissection.store import (Store, write_index,
+from feature_dissection.store import (Store, write_alphabet, write_index,
                                       write_token_manifest, write_token_shard,
                                       symbol_occurrence)
 
@@ -37,7 +37,9 @@ def _write_toy(tmp_path):
         write_token_shard(tok_dir, s, flat, bounds)
         all_tokens += flat
     tokens = np.array(all_tokens)
-    write_token_manifest(tok_dir, n_shards=8, vocab_size=VOCAB, bos_id=BOS)
+    h = write_alphabet(tok_dir, [f"t{i}" for i in range(VOCAB)],
+                       non_target=[BOS])
+    write_token_manifest(tok_dir, n_shards=8)
 
     bos = tokens == BOS
     prev = np.concatenate([[0], tokens[:-1]])
@@ -50,7 +52,9 @@ def _write_toy(tmp_path):
                 occ_starts=occ_starts, rf=[0.0], fire_counts=fire_counts,
                 meta={"n_rows": int(tokens.size), "n_features": 1,
                       "nnz_slots": 64, "rf": "theta_pinned",
-                      "split": {"train_frac": 0.25, "tune_frac": 0.25}})
+                      "split": {"train_frac": 0.25, "tune_frac": 0.25},
+                      "sae": {"model": "toy"},
+                      "alphabet": {"sha256_16": h}})
     return Store.open(idx_dir, tok_dir), fires, split_of
 
 

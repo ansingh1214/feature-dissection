@@ -79,7 +79,7 @@ def sample_neg(rng, store, split, n, exclude_sorted):
     """Uniform non-BOS split positions outside exclude_sorted, n of them."""
     if n <= 0:
         return np.empty(0, dtype=np.int64)
-    ok = ~store.bos_mask
+    ok = store.target_ok
     out = np.empty(0, dtype=np.int64)
     while out.size < n:
         b = rng.randint(0, store.n_positions, size=min(n * 2, 5_000_000))

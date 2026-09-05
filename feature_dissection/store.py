@@ -1,10 +1,14 @@
-"""Reader and writer utilities for the on-disk corpus and feature index. 
-Store opens the artifacts once and answers the per-feature and per-symbol 
+"""Reader and writer utilities for the on-disk corpus and feature index.
+Store opens the artifacts once and answers the per-feature and per-symbol
 queries that the factory needs to build Problems.
 
-Store uses two directories, one containing the sharded tokens (corpus) 
+Store uses two directories, one containing the sharded tokens (corpus)
 and the other containing the inverted indices, and serves queries to the
 factory (factory.py, make_problem).
+
+Target eligibility is a property of the symbol: alphabet.json declares
+non_target symbol ids, and a position may be a target iff its symbol is
+not among them. The alphabet's hash is validated against the index meta.
 """
 from __future__ import annotations
 
@@ -16,16 +20,19 @@ import numpy as np
 
 TRAIN, TUNE, TEST = 0, 1, 2
 
-_ARRAYS = {
-    "postings_pos": ("idx_token_pos.npy", "idx_rows.npy"),
-    "postings_val": ("idx_vals.npy",),
-    "postings_starts": ("idx_starts.npy",),
-    "occ_pos": ("occ_token_pos.npy", "tok_occ_rows.npy"),
-    "occ_starts": ("occ_starts.npy", "tok_occ_starts.npy"),
-    "rf": ("rf.npy",),
-    "fire_counts": ("fire_counts.npy",),
+INDEX_ARRAYS = {
+    "postings_pos": ("idx_token_pos.npy", np.int32),
+    "postings_val": ("idx_vals.npy", np.float16),
+    "postings_starts": ("idx_starts.npy", np.int64),
+    "occ_pos": ("occ_token_pos.npy", np.int32),
+    "occ_starts": ("occ_starts.npy", np.int64),
+    "rf": ("rf.npy", np.float32),
+    "fire_counts": ("fire_counts.npy", np.int64),
 }
 _MMAP = {"postings_pos", "postings_val", "occ_pos"}
+INDEX_META_REQUIRED = ("n_rows", "n_features", "nnz_slots", "rf", "split",
+                       "sae", "alphabet")
+ALPHABET_KEYS = {"symbols", "non_target"}
 
 
 def make_split_map(n_shards, train_frac=0.25, tune_frac=0.25):
@@ -38,6 +45,54 @@ def make_split_map(n_shards, train_frac=0.25, tune_frac=0.25):
             for s in range(n_shards)}
 
 
+def alphabet_hash(alphabet) -> str:
+    """sha256 (16 hex chars) of the canonical alphabet JSON."""
+    payload = json.dumps(alphabet, sort_keys=True).encode()
+    return hashlib.sha256(payload).hexdigest()[:16]
+
+
+def read_alphabet(tok_dir) -> dict:
+    """alphabet.json: {"symbols": {id: name}, "non_target": [symbol ids]}."""
+    a = json.loads((Path(tok_dir) / "alphabet.json").read_text())
+    if set(a) != ALPHABET_KEYS:
+        raise ValueError(f"alphabet.json keys {sorted(a)}, "
+                         f"want {sorted(ALPHABET_KEYS)}")
+    return a
+
+
+def write_alphabet(tok_dir, symbols, non_target) -> str:
+    """Write structured alphabet.json; returns its hash.
+
+    Args:
+        symbols: id -> name dict, or a name sequence indexed by id.
+        non_target: symbol ids whose positions may not be targets.
+    """
+    if not isinstance(symbols, dict):
+        symbols = {str(i): s for i, s in enumerate(symbols)}
+    a = {"symbols": symbols,
+         "non_target": sorted(int(x) for x in non_target)}
+    (Path(tok_dir) / "alphabet.json").write_text(json.dumps(a))
+    return alphabet_hash(a)
+
+
+def target_mask(tokens, non_target, alphabet_size):
+    """True where the position's symbol may be a target."""
+    ok = np.ones(alphabet_size, dtype=bool)
+    if len(non_target):
+        ok[np.asarray(sorted(non_target), dtype=np.int64)] = False
+    return ok[tokens]
+
+
+def shard_paths(directory, n_shards):
+    """shard_NNNN.npz paths; raises when any is missing."""
+    ps = [Path(directory) / f"shard_{s:04d}.npz" for s in range(n_shards)]
+    missing = [p.name for p in ps if not p.exists()]
+    if missing:
+        raise FileNotFoundError(f"{directory}: missing {missing[:3]}"
+                                f"{' ...' if len(missing) > 3 else ''}")
+    return ps
+
+
 class Store:
     """Opened corpus + index; query object shared by the factory and scripts.
 
@@ -46,29 +101,31 @@ class Store:
         doc_starts / doc_ends: Token position range of each document.
         doc_of_pos: Document id per token position.
         split_of_pos: Split id per token position.
-        bos_mask: True at each document's first position.
+        target_ok: True where the position may be a target.
         n_positions: Corpus length in tokens.
         n_features: SAE feature count, from the index.
-        alphabet_size: Symbol count, from the manifest.
-        bos_id: BOS symbol id.
+        alphabet_size: Symbol count, from the alphabet.
+        symbols: Symbol id -> name.
+        non_target: Symbol ids whose positions are never targets.
         meta: The index's meta.json as a dict.
         manifest: The token directory's manifest.json as a dict.
-        vocab: Symbol id -> string map when the index ships one, else {}.
     """
 
     def __init__(self, *, tokens, doc_starts, doc_ends, doc_of_pos,
-                 split_of_pos, bos_mask, arrays, meta, manifest, vocab):
+                 split_of_pos, target_ok, arrays, meta, manifest,
+                 symbols, non_target, alpha_hash):
         self.tokens = tokens
         self.doc_starts, self.doc_ends = doc_starts, doc_ends
         self.doc_of_pos, self.split_of_pos = doc_of_pos, split_of_pos
-        self.bos_mask = bos_mask
+        self.target_ok = target_ok
         self.n_positions = tokens.size
         self._a = arrays
         self.n_features = int(arrays["postings_starts"].size) - 1
-        self.alphabet_size = int(manifest["vocab_size"])
-        self.bos_id = int(manifest["bos_id"])
-        self.meta, self.manifest, self.vocab = meta, manifest, vocab
-        self._freq_cache = {}
+        self.symbols, self.non_target = symbols, non_target
+        self.alphabet_size = len(symbols)
+        self.meta, self.manifest = meta, manifest
+        self._alphabet_hash = alpha_hash
+        self._freq = None
 
     @classmethod
     def open(cls, index_dir, tok_dir):
@@ -76,24 +133,34 @@ class Store:
         index_dir, tok_dir = Path(index_dir), Path(tok_dir)
         manifest = json.loads((tok_dir / "manifest.json").read_text())
         meta = json.loads((index_dir / "meta.json").read_text())
-        split = meta.get("split", {})
+        missing = [k for k in INDEX_META_REQUIRED if k not in meta]
+        if missing:
+            raise ValueError(f"{index_dir}/meta.json missing {missing}")
+        alphabet = read_alphabet(tok_dir)
+        h = alphabet_hash(alphabet)
+        if meta["alphabet"].get("sha256_16") != h:
+            raise ValueError(
+                f"alphabet hash mismatch: index meta has "
+                f"{meta['alphabet'].get('sha256_16')}, tok dir has {h}")
+        split = meta["split"]
         corpus = _load_corpus(tok_dir, manifest["n_shards"],
                               split.get("train_frac", 0.25),
-                              split.get("tune_frac", 0.25))
-        arrays = {k: _load_array(index_dir, k) for k in _ARRAYS}
-        if "n_rows" in meta and meta["n_rows"] != corpus["tokens"].size:
+                              split.get("tune_frac", 0.25),
+                              alphabet["non_target"],
+                              len(alphabet["symbols"]))
+        arrays = {k: _load_array(index_dir, k) for k in INDEX_ARRAYS}
+        if meta["n_rows"] != corpus["tokens"].size:
             raise ValueError(
                 f"index has n_rows={meta['n_rows']} but the token directory "
                 f"has {corpus['tokens'].size} -- index/corpus mismatch")
         n_feat = int(arrays["postings_starts"].size) - 1
-        if "n_features" in meta and int(meta["n_features"]) != n_feat:
+        if int(meta["n_features"]) != n_feat:
             raise ValueError(
                 f"meta records n_features={meta['n_features']} but "
                 f"postings_starts implies {n_feat}")
-        vocab_p = index_dir / "vocab.json"
-        vocab = json.loads(vocab_p.read_text()) if vocab_p.exists() else {}
-        return cls(arrays=arrays, meta=meta, manifest=manifest, vocab=vocab,
-                   **corpus)
+        return cls(arrays=arrays, meta=meta, manifest=manifest,
+                   symbols=alphabet["symbols"],
+                   non_target=alphabet["non_target"], alpha_hash=h, **corpus)
 
     def rf(self, feature) -> float:
         """Firing floor of a feature in stored value space."""
@@ -115,45 +182,35 @@ class Store:
         s, e = self._a["occ_starts"][symbol:symbol + 2]
         return np.asarray(self._a["occ_pos"][s:e])
 
-    def symbol_frequency(self, *, include_bos=True):
+    def symbol_frequency(self):
         """P(symbol present at a train-split position), per symbol."""
-        key = bool(include_bos)
-        if key not in self._freq_cache:
+        if self._freq is None:
             m = self.split_of_pos == TRAIN
-            if not include_bos:
-                m &= ~self.bos_mask
             counts = np.bincount(self.tokens[m],
                                  minlength=self.alphabet_size)
-            self._freq_cache[key] = counts.astype(np.float64) / int(m.sum())
-        return self._freq_cache[key]
+            self._freq = counts.astype(np.float64) / int(m.sum())
+        return self._freq
 
-    def population(self, split, *, include_bos=False):
-        """Token positions in a split, BOS excluded by default."""
-        m = self.split_of_pos == split
-        if not include_bos:
-            m &= ~self.bos_mask
-        return int(m.sum())
+    def population(self, split):
+        """Target-eligible token positions in a split."""
+        return int(((self.split_of_pos == split) & self.target_ok).sum())
 
     def alphabet_hash(self):
-        """sha256 (16 hex chars) of the shipped vocab; "" without one."""
-        if not hasattr(self, "_alphabet_hash"):
-            if self.vocab:
-                payload = json.dumps(self.vocab, sort_keys=True).encode()
-                self._alphabet_hash = hashlib.sha256(payload).hexdigest()[:16]
-            else:
-                self._alphabet_hash = ""
+        """Hash of the alphabet this store was opened with."""
         return self._alphabet_hash
 
 
-def _load_corpus(tok_dir, n_shards, train_frac, tune_frac):
+def _load_corpus(tok_dir, n_shards, train_frac, tune_frac, non_target,
+                 alphabet_size):
     """Concatenate token shards into the corpus arrays."""
     split_map = make_split_map(n_shards, train_frac, tune_frac)
     tok_parts, starts, ends, splits = [], [], [], []
     off = 0
-    for s in range(n_shards):
-        d = np.load(tok_dir / f"shard_{s:04d}.npz")
+    for p in shard_paths(tok_dir, n_shards):
+        d = np.load(p)
         tokens, bounds = d["tokens"], d["boundaries"]
         tok_parts.append(tokens)
+        s = int(p.stem.split("_")[1])
         for st, en in bounds:
             starts.append(off + st)
             ends.append(off + en)
@@ -164,24 +221,23 @@ def _load_corpus(tok_dir, n_shards, train_frac, tune_frac):
     doc_of_pos = (np.searchsorted(doc_starts, np.arange(tokens.size),
                                   side="right") - 1).astype(np.int32)
     doc_split = np.array(splits, dtype=np.int8)
-    bos_mask = np.zeros(tokens.size, dtype=bool)
-    bos_mask[doc_starts] = True
     return dict(tokens=tokens, doc_starts=doc_starts,
                 doc_ends=np.array(ends, dtype=np.int64),
                 doc_of_pos=doc_of_pos,
-                split_of_pos=doc_split[doc_of_pos], bos_mask=bos_mask)
+                split_of_pos=doc_split[doc_of_pos],
+                target_ok=target_mask(tokens, non_target, alphabet_size))
 
 
 def _load_array(index_dir, key):
-    """Load one index array, current file name first, legacy second."""
-    mm = "r" if key in _MMAP else None
-    for name in _ARRAYS[key]:
-        p = index_dir / name
-        if p.exists():
-            a = np.load(p, mmap_mode=mm)
-            return a if mm else np.asarray(a)
-    raise FileNotFoundError(
-        f"{index_dir} has none of {_ARRAYS[key]} for '{key}'")
+    """Load one index array by its canonical name; validates the dtype."""
+    name, dtype = INDEX_ARRAYS[key]
+    p = index_dir / name
+    if not p.exists():
+        raise FileNotFoundError(f"{index_dir} has no {name}")
+    a = np.load(p, mmap_mode="r" if key in _MMAP else None)
+    if a.dtype != dtype:
+        raise ValueError(f"{name}: dtype {a.dtype}, want {dtype}")
+    return a if key in _MMAP else np.asarray(a)
 
 
 # ------------------------------------------------------------- writers ------
@@ -194,10 +250,9 @@ def write_token_shard(tok_dir, shard_id, tokens, boundaries):
              boundaries=np.asarray(boundaries, dtype=np.int64))
 
 
-def write_token_manifest(tok_dir, *, n_shards, vocab_size, bos_id, **extra):
+def write_token_manifest(tok_dir, *, n_shards, **extra):
     """The token directory's manifest.json."""
-    payload = dict(n_shards=n_shards, vocab_size=vocab_size, bos_id=bos_id,
-                   **extra)
+    payload = dict(n_shards=n_shards, **extra)
     (Path(tok_dir) / "manifest.json").write_text(json.dumps(payload, indent=2))
 
 
@@ -210,17 +265,16 @@ def symbol_occurrence(tokens, alphabet_size):
 
 
 def write_index(index_dir, *, postings_pos, postings_val, postings_starts,
-                occ_pos, occ_starts, rf, fire_counts, meta, vocab=None):
-    """The index directory, under the current file names."""
+                occ_pos, occ_starts, rf, fire_counts, meta):
+    """The index directory; meta must carry the required keys."""
+    missing = [k for k in INDEX_META_REQUIRED if k not in meta]
+    if missing:
+        raise ValueError(f"index meta missing {missing}")
     d = Path(index_dir)
     d.mkdir(parents=True, exist_ok=True)
-    np.save(d / "idx_token_pos.npy", np.asarray(postings_pos, dtype=np.int32))
-    np.save(d / "idx_vals.npy", np.asarray(postings_val, dtype=np.float16))
-    np.save(d / "idx_starts.npy", np.asarray(postings_starts, dtype=np.int64))
-    np.save(d / "occ_token_pos.npy", np.asarray(occ_pos, dtype=np.int32))
-    np.save(d / "occ_starts.npy", np.asarray(occ_starts, dtype=np.int64))
-    np.save(d / "rf.npy", np.asarray(rf, dtype=np.float32))
-    np.save(d / "fire_counts.npy", np.asarray(fire_counts, dtype=np.int64))
+    arrays = dict(postings_pos=postings_pos, postings_val=postings_val,
+                  postings_starts=postings_starts, occ_pos=occ_pos,
+                  occ_starts=occ_starts, rf=rf, fire_counts=fire_counts)
+    for key, (name, dtype) in INDEX_ARRAYS.items():
+        np.save(d / name, np.asarray(arrays[key], dtype=dtype))
     (d / "meta.json").write_text(json.dumps(meta, indent=2))
-    if vocab is not None:
-        (d / "vocab.json").write_text(json.dumps(vocab))

@@ -3,28 +3,25 @@
 
 General over modalities: touches only the raw-store and token-shard formats.
 The global max comes from scripts/compute_stats.py (default
-<raw-dir>/../global_max.npy). Two passes, RAM-bounded:
+<raw-dir>/../global_max.npy); target eligibility comes from the token
+directory's alphabet (positions carrying a non_target symbol never enter the
+index or the fire counts). Two passes, RAM-bounded:
 
 Pass 1 (parallel, per shard, [SKIP]-resumable): normalize values by the
 global max, keep the top --nnz-slots entries per token by normalized value,
 emit feature-sorted runs.
 Pass 2 ([SKIP] per chunk): counting-merge of the runs into memmaps.
 
-Also writes the symbol-occurrence index, rf (theta/global_max when
---theta-npz is given, else zeros), per-split fire counts, the alphabet with
-its hash, and meta.json carrying the SAE identity from temp_raw's manifest.
-
---pre-normalized: input shards already hold stored-space values sorted
-descending (a legacy finalized store); the slot prefix replaces the ranked
-keep and no normalization is applied.
+Also writes the symbol-occurrence index (all positions: non-target symbols
+remain context), rf (theta/global_max when --theta-npz is given, else
+zeros), per-split fire counts, and meta.json carrying the SAE identity from
+temp_raw's manifest and the alphabet hash.
 
 Usage:
-  python scripts/build_index.py --raw-dir <base>/temp_raw --out-dir <base>/index_v3
-  python scripts/build_index.py --raw-dir <base>/shards --out-dir <base>/index_check \\
-      --pre-normalized --global-max-from <base>/global_max.npy
+  python scripts/build_index.py --raw-dir <base>/temp_raw --tok-dir <toks> \\
+      --out-dir <base>/index
 """
 import argparse
-import hashlib
 import json
 import multiprocessing as mp
 import os
@@ -37,27 +34,24 @@ import numpy as np
 from numpy.lib.format import open_memmap
 
 from feature_dissection.provenance import log_provenance
-from feature_dissection.store import make_split_map
+from feature_dissection.store import (alphabet_hash, make_split_map,
+                                     read_alphabet, shard_paths,
+                                     symbol_occurrence, target_mask)
 
 
 def parse_args():
     p = argparse.ArgumentParser(description="raw activations -> feature index")
     p.add_argument("--raw-dir", required=True,
-                   help="shard_NNNN.npz activations (temp_raw, or a legacy "
-                        "store with --pre-normalized)")
+                   help="temp_raw shard_NNNN.npz activations")
+    p.add_argument("--tok-dir", required=True)
     p.add_argument("--out-dir", required=True)
-    p.add_argument("--tok-dir", default="data/text/shards_pile500m")
     p.add_argument("--nnz-slots", type=int, default=64,
                    help="entries kept per token, ranked by normalized value")
-    p.add_argument("--pre-normalized", action="store_true",
-                   help="values are already in stored space, sorted desc")
     p.add_argument("--global-max-from", default="",
                    help="default: <raw-dir>/../global_max.npy")
     p.add_argument("--theta-npz", default="",
                    help="SAE params with a threshold vector -> rf = theta/gmax; "
                         "omitted -> rf = 0 (relu_zero)")
-    p.add_argument("--alphabet-json", default="",
-                   help="symbol id -> string; default <tok-dir>/alphabet.json")
     p.add_argument("--n-features", type=int, default=None,
                    help="override when no temp_raw manifest or theta is present")
     p.add_argument("--train-frac", type=float, default=0.25)
@@ -83,24 +77,19 @@ def resolve_n_features(args, raw_manifest):
 
 def shard_run(job):
     """Pass 1 worker: one shard -> feature-sorted run (rows, vals, counts)."""
-    (path, run_dir, s, row_off, cap, n_features, safe_max, pre_norm) = job
+    (path, tok_path, run_dir, s, row_off, cap, n_features, safe_max,
+     non_target, alphabet_size) = job
     cpath = os.path.join(run_dir, f"counts_{s:04d}.npy")
     if os.path.exists(cpath):
         return s, int(np.load(cpath).sum())
     d = np.load(path)
     idx, val = d["topk_idx"], d["topk_val"]
-    bos = np.zeros(idx.shape[0], dtype=bool)
-    bos[d["boundaries"][:, 0]] = True
-    if pre_norm:
-        idx = idx[:, :cap]
-        val = val[:, :cap]
-        keep = (val > 0) & ~bos[:, None]
-    else:
-        norm = np.where(val > 0, val.astype(np.float64) / safe_max[idx], 0.0)
-        order = np.argsort(-norm, axis=1)
-        idx = np.take_along_axis(idx, order, axis=1)[:, :cap]
-        val = np.take_along_axis(norm, order, axis=1)[:, :cap].astype(np.float16)
-        keep = (val > 0) & ~bos[:, None]
+    ok = target_mask(np.load(tok_path)["tokens"], non_target, alphabet_size)
+    norm = np.where(val > 0, val.astype(np.float64) / safe_max[idx], 0.0)
+    order = np.argsort(-norm, axis=1)
+    idx = np.take_along_axis(idx, order, axis=1)[:, :cap]
+    val = np.take_along_axis(norm, order, axis=1)[:, :cap].astype(np.float16)
+    keep = (val > 0) & ok[:, None]
     rloc, _ = np.nonzero(keep)
     ff = idx[keep]
     order = np.argsort(ff, kind="stable")      # row order kept within feature
@@ -134,15 +123,13 @@ def merge_chunk(run_dir, out_rows, out_vals, counts, idx_starts, f0, f1):
         write_ptr += c
 
 
-def build_occ(tok_dir, n_shards, vocab_size, out_dir):
+def build_occ(tok_shards, alphabet_size, out_dir):
     """Symbol-occurrence index over the whole corpus (single pass)."""
-    toks = np.concatenate([np.load(tok_dir / f"shard_{s:04d}.npz")["tokens"]
-                           for s in range(n_shards)]).astype(np.int32)
-    order = np.argsort(toks, kind="stable")
-    np.save(out_dir / "occ_token_pos.npy", order.astype(np.int32))
-    starts = np.searchsorted(toks[order],
-                             np.arange(vocab_size + 1)).astype(np.int64)
-    np.save(out_dir / "occ_starts.npy", starts)
+    toks = np.concatenate([np.load(p)["tokens"] for p in tok_shards]) \
+        .astype(np.int32)
+    occ_pos, occ_starts = symbol_occurrence(toks, alphabet_size)
+    np.save(out_dir / "occ_token_pos.npy", occ_pos)
+    np.save(out_dir / "occ_starts.npy", occ_starts)
     return len(toks)
 
 
@@ -165,32 +152,28 @@ def main():
     raw_manifest = (json.loads(raw_manifest_p.read_text())
                     if raw_manifest_p.exists() else {})
     n_features = resolve_n_features(args, raw_manifest)
-    print(f"n_features = {n_features}")
+    alphabet = read_alphabet(tok_dir)
+    non_target = alphabet["non_target"]
+    n_sym = len(alphabet["symbols"])
+    print(f"n_features = {n_features}, alphabet = {n_sym} symbols, "
+          f"{len(non_target)} non-target")
 
-    alphabet_p = Path(args.alphabet_json or tok_dir / "alphabet.json")
-    if not alphabet_p.exists():
-        raise SystemExit(f"no alphabet at {alphabet_p}; pass --alphabet-json")
     out_dir.mkdir(parents=True, exist_ok=True)
     run_dir.mkdir(exist_ok=True)
-    shard_paths = [raw_dir / f"shard_{s:04d}.npz" for s in range(n_shards)]
+    raw_shards = shard_paths(raw_dir, n_shards)
+    tok_shards = shard_paths(tok_dir, n_shards)
 
-    if args.pre_normalized:
-        gmax = (np.load(args.global_max_from).astype(np.float64)
-                if args.global_max_from else np.array([]))
-        gmax_source = args.global_max_from or "pre-normalized input"
-        safe_max = None
-    else:
-        gmax_p = Path(args.global_max_from or raw_dir.parent / "global_max.npy")
-        if not gmax_p.exists():
-            raise SystemExit(f"no global max at {gmax_p}; run "
-                             f"scripts/compute_stats.py first")
-        gmax = np.load(gmax_p).astype(np.float64)
-        gmax_source = str(gmax_p)
-        safe_max = np.where(gmax == 0, 1.0, gmax)
+    gmax_p = Path(args.global_max_from or raw_dir.parent / "global_max.npy")
+    if not gmax_p.exists():
+        raise SystemExit(f"no global max at {gmax_p}; run "
+                         f"scripts/compute_stats.py first")
+    gmax = np.load(gmax_p).astype(np.float64)
+    safe_max = np.where(gmax == 0, 1.0, gmax)
 
     print(f"pass 1: {n_shards} shards -> sorted runs ({args.n_workers} workers)")
-    jobs = [(str(shard_paths[s]), str(run_dir), s, int(row_offs[s]),
-             args.nnz_slots, n_features, safe_max, args.pre_normalized)
+    jobs = [(str(raw_shards[s]), str(tok_shards[s]), str(run_dir), s,
+             int(row_offs[s]), args.nnz_slots, n_features, safe_max,
+             non_target, n_sym)
             for s in range(n_shards)]
     with mp.Pool(args.n_workers) as pool:
         for s, nnz in pool.imap_unordered(shard_run, jobs):
@@ -221,36 +204,28 @@ def main():
 
     if args.theta_npz:
         theta = np.load(args.theta_npz)["threshold"].astype(np.float64)
-        safe = np.where(gmax == 0, 1.0, gmax) if gmax.size else 1.0
-        rf = np.where(gmax > 0, theta / safe, np.inf).astype(np.float32) \
-            if gmax.size else np.full(n_features, np.inf, dtype=np.float32)
+        rf = np.where(gmax > 0, theta / safe_max, np.inf).astype(np.float32)
         rf_mode = "theta_pinned"
     else:
         rf = np.zeros(n_features, dtype=np.float32)
         rf_mode = "relu_zero"
     np.save(out_dir / "rf.npy", rf)
 
-    n_rows = build_occ(tok_dir, n_shards, int(manifest["vocab_size"]), out_dir)
+    n_rows = build_occ(tok_shards, n_sym, out_dir)
     assert n_rows == int(row_offs[-1]), "token rows != manifest total"
-    shutil.copy(alphabet_p, out_dir / "vocab.json")
-    alpha_hash = hashlib.sha256(json.dumps(
-        json.loads(alphabet_p.read_text()),
-        sort_keys=True).encode()).hexdigest()[:16]
 
     meta = dict(n_rows=n_rows, nnz_total=nnz_total, n_shards=n_shards,
                 nnz_slots=args.nnz_slots, n_features=n_features,
                 rf=rf_mode, theta_npz=str(args.theta_npz),
-                gmax_source=str(gmax_source),
-                pre_normalized=bool(args.pre_normalized),
+                gmax_source=str(gmax_p),
                 split=dict(train_frac=args.train_frac,
                            tune_frac=args.tune_frac),
-                dead_features=int((gmax == 0).sum()) if gmax.size else None,
+                dead_features=int((gmax == 0).sum()),
                 sae=dict(model=raw_manifest.get("model", ""),
                          repo=raw_manifest.get("sae_repo", ""),
                          path=raw_manifest.get("sae_path", "")),
-                alphabet=dict(name=manifest.get("model", ""),
-                              vocab_size=int(manifest["vocab_size"]),
-                              sha256_16=alpha_hash),
+                alphabet=dict(n_symbols=n_sym,
+                              sha256_16=alphabet_hash(alphabet)),
                 dtypes=dict(idx_token_pos="int32", idx_vals="float16"))
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2))
     if not args.keep_runs:
