@@ -99,6 +99,8 @@ def main():
         sym = np.concatenate([tokens.astype(np.int64), sym])
         order = np.lexsort((sym, pos))
         pos, sym = pos[order], sym[order]
+        keep = np.concatenate(([True], (pos[1:] != pos[:-1]) | (sym[1:] != sym[:-1])))
+        pos, sym = pos[keep], sym[keep]
         one_hot = False
     else:
         names = dict(base["symbols"])
