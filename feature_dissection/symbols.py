@@ -76,7 +76,7 @@ class SymbolLayer:
         return cls(names=alphabet["symbols"],
                    non_target=alphabet["non_target"],
                    ids=np.load(path / "sym_ids.npy"), starts=starts,
-                   occ_pos=np.load(path / "occ_token_pos.npy"),
+                   occ_pos=np.load(path / "occ_pos.npy"),
                    occ_starts=np.load(path / "occ_starts.npy"),
                    n_positions=int(meta["n_positions"]), one_hot=one_hot,
                    name=meta.get("name", path.name),

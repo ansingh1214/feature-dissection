@@ -11,8 +11,8 @@ from feature_dissection.store import Store
 
 from test_factory import _write_toy
 
-OLD_NAMES = {"idx_token_pos.npy": "idx_rows.npy",
-             "occ_token_pos.npy": "tok_occ_rows.npy",
+OLD_NAMES = {"postings_pos.npy": "idx_rows.npy",
+             "occ_pos.npy": "tok_occ_rows.npy",
              "occ_starts.npy": "tok_occ_starts.npy"}
 
 

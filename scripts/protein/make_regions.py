@@ -67,9 +67,9 @@ _QUALIFIER = {}
 
 def parse_args():
     p = argparse.ArgumentParser(description="Swiss-Prot annotations -> regions")
-    p.add_argument("--tsv", default="data/protein/swissprot/swissprot_annotated.tsv")
-    p.add_argument("--shards-dir", default="data/protein/shards")
-    p.add_argument("--out-dir", default="data/protein/regions/swissprot")
+    p.add_argument("--tsv", required=True)
+    p.add_argument("--shards-dir", required=True)
+    p.add_argument("--out-dir", required=True)
     p.add_argument("--min-instances", type=int, default=20,
                    help="minimum occurrences for a note to become a symbol")
     p.add_argument("--force", action="store_true")

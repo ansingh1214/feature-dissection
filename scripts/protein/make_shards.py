@@ -40,12 +40,12 @@ MAX_ESM_RESIDUES = 1022  # ESM-2 takes 1024 tokens including <cls> and <eos>
 
 def parse_args():
     p = argparse.ArgumentParser(description="Swiss-Prot -> token shards")
-    p.add_argument("--fasta", default="data/protein/swissprot/uniprot_sprot.fasta.gz")
+    p.add_argument("--fasta", required=True)
     p.add_argument("--max-residues", type=int, default=MAX_ESM_RESIDUES,
                    help="drop proteins longer than this")
     p.add_argument("--n-shards", type=int, default=80)
     p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--output-dir", default="data/protein/shards")
+    p.add_argument("--output-dir", required=True)
     p.add_argument("--force", action="store_true")
     return p.parse_args()
 
@@ -176,7 +176,8 @@ def main():
         total += n_res
 
     write_token_manifest(
-        out_dir, n_shards=len(shards), source=str(args.fasta),
+        out_dir, n_shards=len(shards), alphabet_name="residues",
+        source=str(args.fasta),
         max_residues=args.max_residues, seed=args.seed,
         n_docs=len(proteins), n_tokens=total, n_read=n_read,
         n_dropped_long=n_read - len(proteins), one_doc_per_sequence=True,

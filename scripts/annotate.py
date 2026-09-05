@@ -10,13 +10,15 @@ parallelism is external: run one process per GPU with --shard i
 --shard-mod N (see jobs/annotate_node.sh).
 
 --merge reads the shards back, validates one shared basis, and writes
-annotations.jsonl, annotations.csv (predicates rendered from the index's
-alphabet), summary.json, and manifest.json.
+annotations.jsonl (one record per feature, basis omitted), annotations.csv
+(predicates rendered from the alphabet), summary.json, and manifest.json
+(the basis, the fit settings, the code version, the summary).
 
 Usage:
   python scripts/annotate.py --index-dir <index> --tok-dir <toks> -t 0.15 \\
-      --band-exclude --engine gpu --out-dir results/census_t015
-  python scripts/annotate.py --merge --index-dir <index> --out-dir results/census_t015
+      --band-exclude --engine gpu --out-dir <results>/census_t015
+  python scripts/annotate.py --merge --index-dir <index> --tok-dir <toks> \\
+      --out-dir <results>/census_t015
 """
 import argparse
 import csv
@@ -29,11 +31,13 @@ from pathlib import Path
 
 import numpy as np
 
-from feature_dissection.factory import FactoryConfig, basis, make_problem
+from feature_dissection import __version__
+from feature_dissection.factory import (Degenerate, FactoryConfig, basis,
+                                        make_problem)
 from feature_dissection.fit import Record, fit
 from feature_dissection.gather import Gather
-from feature_dissection.provenance import log_provenance
-from feature_dissection.store import Store
+from feature_dissection.provenance import git_hash, log_provenance
+from feature_dissection.store import Store, read_alphabet
 
 SHARD_SIZE = 256
 
@@ -41,7 +45,7 @@ SHARD_SIZE = 256
 def parse_args():
     p = argparse.ArgumentParser(description="census over SAE features")
     p.add_argument("--index-dir", required=True)
-    p.add_argument("--tok-dir", default="data/text/shards_pile500m")
+    p.add_argument("--tok-dir", required=True)
     p.add_argument("--symbol-dir", default="",
                    help="symbol layer over the corpus; default: none")
     p.add_argument("--out-dir", required=True)
@@ -51,10 +55,6 @@ def parse_args():
     p.add_argument("--W", type=int, default=512)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--band-exclude", action="store_true")
-    p.add_argument("--sae", default="", help="SAE identity for the basis; "
-                   "defaults to the index meta's sae block")
-    p.add_argument("--alphabet", default="", help="alphabet name for the "
-                   "basis; defaults to the index meta's alphabet name")
     p.add_argument("--solver", default="activeset",
                    choices=["activeset", "lbfgsb"])
     p.add_argument("--n-lam", type=int, default=75)
@@ -81,14 +81,9 @@ def parse_args():
     return a
 
 
-def factory_config(args, store):
-    sae = args.sae or json.dumps(store.meta.get("sae", ""), sort_keys=True)
-    alphabet = (args.alphabet
-                or store.meta.get("alphabet", {}).get("name", "")
-                or store.manifest.get("model", ""))
+def factory_config(args):
     return FactoryConfig(
         t=args.t, W=args.W, seed=args.seed, band_exclude=args.band_exclude,
-        sae=sae, alphabet=alphabet, symbol_layer=store.layer.name,
         n_train_pos=args.n_train_pos, n_tune_pos=args.n_tune_pos,
         n_test_pos=args.n_test_pos, neg_ratio=args.neg_ratio,
         neg_cap=args.neg_cap, neg_per_tune_pos=args.neg_per_tune_pos,
@@ -156,13 +151,11 @@ def run_census(args, start):
     t0 = time.time()
     store = Store.open(args.index_dir, args.tok_dir,
                        args.symbol_dir or None)
-    cfg = factory_config(args, store)
+    cfg = factory_config(args)
     header = dict(basis=basis(store, cfg),
                   fit=dict(solver=args.solver, n_lam=args.n_lam,
                            lam_min_ratio=args.lam_min_ratio),
-                  budget=dict(n_train_pos=cfg.n_train_pos,
-                              n_tune_pos=cfg.n_tune_pos,
-                              n_test_pos=cfg.n_test_pos))
+                  code=dict(version=__version__, git=git_hash()))
     writer = ShardWriter(Path(args.out_dir) / "shards", header)
 
     lo, hi = args.features or (0, store.n_features)
@@ -208,8 +201,13 @@ def run_census(args, start):
     for f in features:
         try:
             problem = make_problem(store, f, cfg, pools=pools, gather=gather)
-        except ValueError as e:
+        except Degenerate as e:
             writer.write(Record(feature=f, status="skipped", note=str(e),
+                                basis=dict(header["basis"])).to_dict())
+            counts["other"] += 1
+            continue
+        except Exception as e:
+            writer.write(Record(feature=f, status="error", note=str(e),
                                 basis=dict(header["basis"])).to_dict())
             counts["other"] += 1
             continue
@@ -263,14 +261,14 @@ def do_merge(args, start):
     if header is None:
         raise SystemExit(f"no shards in {shard_dir}")
     records = [records[f] for f in sorted(records)]
-    from feature_dissection.store import read_alphabet
     vocab = read_alphabet(args.symbol_dir or args.tok_dir)["symbols"]
     n_sym, W = header["basis"]["n_sym"], header["basis"]["W"]
 
     out = Path(args.out_dir)
     with open(out / "annotations.jsonl", "w") as f:
         for r in records:
-            f.write(json.dumps(r) + "\n")
+            f.write(json.dumps({k: v for k, v in r.items() if k != "basis"},
+                               allow_nan=False) + "\n")
     with open(out / "annotations.csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["feature", "status", "test_f1", "precision", "recall",

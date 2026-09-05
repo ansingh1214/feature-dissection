@@ -16,8 +16,7 @@ PLANTED_CELL = (-1 + W) * VOCAB + 7  # token type 7 at relative position -1
 CFG = FactoryConfig(t=0.0, W=W, seed=1, neg_ratio=5, neg_cap=1000,
                     n_train_pos=60, n_tune_pos=40, n_test_pos=40,
                     neg_per_tune_pos=5, tune_neg_floor=150,
-                    neg_per_test_pos=5, test_neg_floor=150,
-                    sae="toy", alphabet="toy50")
+                    neg_per_test_pos=5, test_neg_floor=150)
 
 
 def _write_toy(tmp_path):
@@ -53,7 +52,7 @@ def _write_toy(tmp_path):
                 postings_starts=[0, fires.size], occ_pos=occ_pos,
                 occ_starts=occ_starts, rf=[0.0], fire_counts=fire_counts,
                 meta={"n_rows": int(tokens.size), "n_features": 1,
-                      "nnz_slots": 64, "rf": "theta_pinned",
+                      "nnz_slots": 64, "rf": "jumprelu_threshold",
                       "split": {"train_frac": 0.25, "tune_frac": 0.25},
                       "sae": {"model": "toy"},
                       "alphabet": {"sha256_16": h}})
@@ -67,6 +66,7 @@ def test_planted_literal_survives_and_wins(tmp_path):
     assert p.tune.n_pos == int((split_of[fires] == 1).sum())
     assert p.test.n_pos == int((split_of[fires] == 2).sum())
     assert p.basis["n_sym"] == VOCAB and p.basis["screen"] == "poisson"
+    assert p.basis["neg_ratio"] == 5 and p.basis["sae"] == {"model": "toy"}
 
     rec = fit(p)
     assert rec.status == "ok"

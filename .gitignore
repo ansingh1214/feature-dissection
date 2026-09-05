@@ -6,7 +6,8 @@ build/
 dist/
 .pytest_cache/
 
-# large artifacts never enter git -- they live on cluster scratch (see docs/DATA.md)
+# large artifacts never enter git; .env points at where they live
+.env
 data/
 results/
 legacy/

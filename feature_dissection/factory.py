@@ -3,7 +3,7 @@ from a feature ID and the on-disk corpus.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 import numpy as np
 import scipy.sparse as sp
@@ -14,7 +14,11 @@ from .problem import EvalPool, Problem
 from .store import TRAIN, TUNE, TEST
 
 _MIN_TRAIN, _MIN_TUNE = 10, 5
-SCREEN = "poisson"  # the one screen implemented; basis reads this, not a literal
+SCREEN = "poisson"
+
+
+class Degenerate(ValueError):
+    """Nothing to annotate: too few positives, or an empty screen."""
 
 
 @dataclass(frozen=True)
@@ -32,13 +36,8 @@ class FactoryConfig:
         neg_per_test_pos / test_neg_floor: Test pool size, ratio with a floor.
         alpha: Screen significance level, Bonferroni-corrected over
             (2W+1) * alphabet_size literals.
-        corrected_null: Use the boundary-corrected expected counts.
         band_exclude: Sub-threshold band positions (0 < value < level) leave
             the negatives, the pools, and the populations.
-        sae: SAE identity string for the basis.
-        alphabet: Alphabet name for the basis.
-        symbol_layer: Symbol-layer name for the basis; "" runs the corpus
-            alphabet alone.
     """
 
     t: float
@@ -54,26 +53,17 @@ class FactoryConfig:
     neg_per_test_pos: int = 40
     test_neg_floor: int = 1_000_000
     alpha: float = 0.05
-    corrected_null: bool = True
     band_exclude: bool = False
-    sae: str = ""
-    alphabet: str = ""
-    symbol_layer: str = ""
 
 
-def poisson_screen(cells, counts, freq, n_pos, W, alphabet_size, *,
-                   alpha=0.05, n_valid=None):
+def poisson_screen(cells, counts, freq, n_valid, W, alphabet_size, *, alpha):
     """Bonferroni-corrected Poisson screen -> sorted surviving cells.
 
-    The null expects a literal n_valid[offset] * freq[symbol] times
-    (n_pos * freq[symbol] when n_valid is None); freq is P(symbol present
-    at a train position).
+    The null expects a literal n_valid[offset] * freq[symbol] times; freq is
+    P(symbol present at a train position).
     """
     toks = (cells % alphabet_size).astype(np.int64)
-    if n_valid is None:
-        expected = n_pos * freq[toks]
-    else:
-        expected = n_valid[(cells // alphabet_size).astype(np.int64)] * freq[toks]
+    expected = n_valid[(cells // alphabet_size).astype(np.int64)] * freq[toks]
     d = (2 * W + 1) * alphabet_size
     pvals = poisson.sf(counts - 1, np.maximum(expected, 1e-10))
     return np.sort(cells[pvals < alpha / d])
@@ -126,17 +116,17 @@ def _pool_design(store, split, cfg, si, pools, gather):
 
 
 def basis(store, cfg):
-    """The passport: what a record's numbers mean."""
-    return dict(sae=cfg.sae, alphabet=cfg.alphabet,
+    """Everything a record's numbers depend on: the construction dials, the
+    SAE and alphabet identities, and the index settings."""
+    return dict(asdict(cfg),
+                sae=store.meta["sae"],
+                alphabet=store.meta["alphabet"].get("name", ""),
                 alphabet_hash=store.alphabet_hash(),
-                symbol_layer=cfg.symbol_layer,
+                symbol_layer=store.layer.name,
                 symbol_layer_hash=store.layer.hash(),
                 n_sym=store.alphabet_size, n_base=store.layer.n_base,
-                W=cfg.W, t=cfg.t,
-                rf=store.meta.get("rf", ""), band_exclude=cfg.band_exclude,
-                screen=SCREEN,
-                null="corrected" if cfg.corrected_null else "uncorrected",
-                nnz_slots=store.meta.get("nnz_slots"))
+                rf=store.meta["rf"], nnz_slots=store.meta["nnz_slots"],
+                screen=SCREEN)
 
 
 def make_problem(store, feature, cfg: FactoryConfig, *, pools=None,
@@ -152,7 +142,7 @@ def make_problem(store, feature, cfg: FactoryConfig, *, pools=None,
         gather: A Gather to run the window work; None builds a numpy one.
 
     Raises:
-        ValueError: Too few positives, or an empty screen.
+        Degenerate: Too few positives, or an empty screen.
     """
     pools = {} if pools is None else pools
     if gather is None:
@@ -161,7 +151,7 @@ def make_problem(store, feature, cfg: FactoryConfig, *, pools=None,
     sp_of = store.split_of_pos[pos]
     trp_f, tup_f, tep_f = (pos[sp_of == s] for s in (TRAIN, TUNE, TEST))
     if trp_f.size < _MIN_TRAIN or tup_f.size < _MIN_TUNE:
-        raise ValueError(f"feature {feature}: {trp_f.size} train / "
+        raise Degenerate(f"feature {feature}: {trp_f.size} train / "
                          f"{tup_f.size} tune positives at t={cfg.t}; below floor")
     rng = np.random.RandomState(cfg.seed if cfg.seed else 42)
     if cfg.band_exclude:
@@ -181,11 +171,10 @@ def make_problem(store, feature, cfg: FactoryConfig, *, pools=None,
     tep = _subsample(rng, tep_f, cfg.n_test_pos)
 
     cells, counts, n_valid = gather.cell_counts(trp, cfg.W)
-    si = poisson_screen(cells, counts, store.symbol_frequency(), trp.size,
-                        cfg.W, store.alphabet_size, alpha=cfg.alpha,
-                        n_valid=n_valid if cfg.corrected_null else None)
+    si = poisson_screen(cells, counts, store.symbol_frequency(), n_valid,
+                        cfg.W, store.alphabet_size, alpha=cfg.alpha)
     if si.size == 0:
-        raise ValueError(f"feature {feature}: empty screen at W={cfg.W}, "
+        raise Degenerate(f"feature {feature}: empty screen at W={cfg.W}, "
                          f"t={cfg.t}")
 
     X = sp.vstack([gather.design(trp, cfg.W, si),

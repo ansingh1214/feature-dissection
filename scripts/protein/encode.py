@@ -37,9 +37,15 @@ sys.stdout.reconfigure(line_buffering=True)
 def parse_args():
     p = argparse.ArgumentParser(description="token shards -> raw activations")
     p.add_argument("--shard-ids", type=int, nargs="+", required=True)
-    p.add_argument("--esm-dir", default="models/esm2_650m",
+    p.add_argument("--esm-dir", required=True,
                    help="local ESM-2 checkpoint directory")
-    p.add_argument("--sae-path", default="models/interplm/esm2_650m/layer_33/ae.pt")
+    p.add_argument("--model-id", required=True,
+                   help="the checkpoint's Hugging Face id, recorded in the manifest")
+    p.add_argument("--sae-path", required=True, help="local InterPLM ae.pt")
+    p.add_argument("--sae-repo", required=True,
+                   help="the SAE's Hugging Face repo id, recorded in the manifest")
+    p.add_argument("--sae-file", required=True,
+                   help="the SAE file's path inside that repo")
     p.add_argument("--esm-layer", type=int, default=33,
                    help="which hidden state to read from the model")
     p.add_argument("--nnz", type=int, default=256, help="raw slots per residue")
@@ -47,8 +53,8 @@ def parse_args():
     p.add_argument("--encode-chunk", type=int, default=8192,
                    help="residues per SAE-encode chunk")
     p.add_argument("--gpu", type=int, default=0)
-    p.add_argument("--shards-dir", default="data/protein/shards")
-    p.add_argument("--act-root", default="data/protein/activations/interplm_esm2_650m")
+    p.add_argument("--shards-dir", required=True)
+    p.add_argument("--act-root", required=True)
     p.add_argument("--force", action="store_true")
     return p.parse_args()
 
@@ -148,8 +154,8 @@ def main():
     print(f"  W_enc{tuple(W_enc.shape)}  alphabet {len(id_to_letter)}  "
           f"nnz={args.nnz}")
     (out_dir / "manifest.json").write_text(json.dumps(dict(
-        n_features=int(W_enc.shape[0]), model=str(args.esm_dir),
-        sae_repo="interplm", sae_path=str(args.sae_path),
+        n_features=int(W_enc.shape[0]), model=args.model_id,
+        sae_repo=args.sae_repo, sae_path=args.sae_file,
         esm_layer=args.esm_layer, nnz_raw=args.nnz), indent=2))
 
     t_start = time.time()

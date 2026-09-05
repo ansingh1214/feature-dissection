@@ -48,7 +48,7 @@ def _run(tmp_path, script, extra):
            "--tok-dir", str(tmp_path / "tok")] + extra
     return subprocess.run(cmd, capture_output=True, text=True,
                           env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path),
-                               "FD_LOG_DIR": str(tmp_path / "logs")})
+                               "FD_RESULTS": str(tmp_path / "results")})
 
 
 def test_raw_pipeline_end_to_end(tmp_path):
@@ -66,7 +66,7 @@ def test_raw_pipeline_end_to_end(tmp_path):
     assert r.returncode == 0, r.stderr
 
     st = Store.open(tmp_path / "idx2", tmp_path / "tok")
-    assert st.meta["sae"]["model"] == "toy" and st.meta["rf"] == "relu_zero"
+    assert st.meta["sae"]["model"] == "toy" and st.meta["rf"] == "zero"
     np.testing.assert_array_equal(st.firing_positions(0, 0.0), expected_f0)
     # feature 1 fires everywhere; the index keeps only target-eligible positions
     assert st.firing_positions(1, 0.0).size == int(st.target_ok.sum())
@@ -111,7 +111,7 @@ def _write_toy_nobos(tmp_path):
                 postings_starts=[0, fires.size], occ_pos=occ_pos,
                 occ_starts=occ_starts, rf=[0.0], fire_counts=fire_counts,
                 meta={"n_rows": int(tokens.size), "n_features": 1,
-                      "nnz_slots": 64, "rf": "relu_zero",
+                      "nnz_slots": 64, "rf": "zero",
                       "split": {"train_frac": 0.25, "tune_frac": 0.25},
                       "sae": {"model": "toy"},
                       "alphabet": {"sha256_16": h}})
@@ -145,7 +145,7 @@ def _build_layer(tmp_path, out, extra):
            "--tok-dir", str(tmp_path / "tok"), "--out-dir", str(out)] + extra
     return subprocess.run(cmd, capture_output=True, text=True,
                           env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path),
-                               "FD_LOG_DIR": str(tmp_path / "logs")})
+                               "FD_RESULTS": str(tmp_path / "results")})
 
 
 def test_multi_hot_pipeline(tmp_path):

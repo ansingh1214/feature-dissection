@@ -20,14 +20,15 @@ import numpy as np
 
 TRAIN, TUNE, TEST = 0, 1, 2
 
+# index array name -> dtype; the file is <name>.npy
 INDEX_ARRAYS = {
-    "postings_pos": ("idx_token_pos.npy", np.int32),
-    "postings_val": ("idx_vals.npy", np.float16),
-    "postings_starts": ("idx_starts.npy", np.int64),
-    "occ_pos": ("occ_token_pos.npy", np.int32),
-    "occ_starts": ("occ_starts.npy", np.int64),
-    "rf": ("rf.npy", np.float32),
-    "fire_counts": ("fire_counts.npy", np.int64),
+    "postings_pos": np.int32,
+    "postings_val": np.float16,
+    "postings_starts": np.int64,
+    "occ_pos": np.int32,
+    "occ_starts": np.int64,
+    "rf": np.float32,
+    "fire_counts": np.int64,
 }
 _MMAP = {"postings_pos", "postings_val", "occ_pos"}
 INDEX_META_REQUIRED = ("n_rows", "n_features", "nnz_slots", "rf", "split",
@@ -246,7 +247,7 @@ def _load_corpus(tok_dir, n_shards, train_frac, tune_frac, non_target,
 
 def _load_array(index_dir, key):
     """Load one index array by its canonical name; validates the dtype."""
-    name, dtype = INDEX_ARRAYS[key]
+    name, dtype = f"{key}.npy", INDEX_ARRAYS[key]
     p = index_dir / name
     if not p.exists():
         raise FileNotFoundError(f"{index_dir} has no {name}")
@@ -291,6 +292,6 @@ def write_index(index_dir, *, postings_pos, postings_val, postings_starts,
     arrays = dict(postings_pos=postings_pos, postings_val=postings_val,
                   postings_starts=postings_starts, occ_pos=occ_pos,
                   occ_starts=occ_starts, rf=rf, fire_counts=fire_counts)
-    for key, (name, dtype) in INDEX_ARRAYS.items():
-        np.save(d / name, np.asarray(arrays[key], dtype=dtype))
+    for key, dtype in INDEX_ARRAYS.items():
+        np.save(d / f"{key}.npy", np.asarray(arrays[key], dtype=dtype))
     (d / "meta.json").write_text(json.dumps(meta, indent=2))

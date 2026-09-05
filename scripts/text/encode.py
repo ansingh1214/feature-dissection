@@ -5,9 +5,9 @@ Runs the base model on token shards, captures the residual stream after
 block --gs-layer (== HF hidden_states[--gs-layer + 1]), applies the
 GemmaScope JumpReLU encoder (pre = x @ W_enc + b_enc;
 acts = (pre > threshold) * relu(pre); no b_dec), and writes raw top --nnz
-activations per token to <base>/temp_raw/, plus a manifest carrying
+activations per token to <act-root>/.../temp_raw/, plus a manifest carrying
 n_features off W_enc's shape. GPU, one process per GPU, sharded by
---shard-ids. scripts/finalize_store.py turns temp_raw into the final store.
+--shard-ids. compute_stats.py and build_index.py turn temp_raw into the index.
 
 --width and --l0 are only path components of the GemmaScope repo layout;
 every count comes from the loaded arrays.
@@ -51,9 +51,8 @@ def parse_args():
     p.add_argument("--encode-chunk", type=int, default=8192,
                    help="tokens per SAE-encode chunk (memory cap)")
     p.add_argument("--gpu", type=int, default=0)
-    p.add_argument("--shards-dir", default="data/text/shards_pile500m")
-    p.add_argument("--act-root",
-                   default="data/text/activations/gemmascope/gemma2_2b_pile500m")
+    p.add_argument("--shards-dir", required=True)
+    p.add_argument("--act-root", required=True)
     p.add_argument("--force", action="store_true")
     return p.parse_args()
 

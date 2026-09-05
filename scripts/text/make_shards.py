@@ -59,7 +59,7 @@ def parse_args():
     p.add_argument("--n-shards", type=int, default=500)
     p.add_argument("--seed", type=int, default=45)
     p.add_argument("--shuffle-buffer", type=int, default=10_000)
-    p.add_argument("--output-dir", default="data/text/shards_pile500m")
+    p.add_argument("--output-dir", required=True)
     p.add_argument("--exclude-doc-hashes", default="",
                    help="npy of uint64 blake2b-64 hashes (first 64 tokens) of "
                         "docs in existing corpora; colliding docs are skipped")
@@ -198,7 +198,8 @@ def main():
 
     write_token_manifest(
         out_dir, n_shards=args.n_shards, dataset=args.dataset,
-        split=args.split, model=args.model, max_len=args.max_len,
+        split=args.split, model=args.model, alphabet_name=args.model,
+        max_len=args.max_len,
         min_tokens=args.min_tokens, seed=args.seed, n_docs=len(docs),
         n_tokens=total, n_streamed=n_seen, n_short_skipped=n_short,
         one_doc_per_sequence=True, shard_details=details)

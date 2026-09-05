@@ -51,7 +51,7 @@ def parse_args():
                    help="default: <raw-dir>/../global_max.npy")
     p.add_argument("--theta-npz", default="",
                    help="SAE params with a threshold vector -> rf = theta/gmax; "
-                        "omitted -> rf = 0 (relu_zero)")
+                        "omitted -> rf = 0")
     p.add_argument("--n-features", type=int, default=None,
                    help="override when no temp_raw manifest or theta is present")
     p.add_argument("--train-frac", type=float, default=0.25)
@@ -103,9 +103,9 @@ def shard_run(job):
     return s, int(counts.sum())
 
 
-def merge_chunk(run_dir, out_rows, out_vals, counts, idx_starts, f0, f1):
+def merge_chunk(run_dir, out_rows, out_vals, counts, starts, f0, f1):
     """Pass 2: counting-merge one feature chunk from all runs (no sort)."""
-    write_ptr = idx_starts[f0:f1].copy()
+    write_ptr = starts[f0:f1].copy()
     for s in range(counts.shape[0]):
         cs = np.concatenate(([0], np.cumsum(counts[s])))
         lo, hi = cs[f0], cs[f1]
@@ -128,7 +128,7 @@ def build_occ(tok_shards, alphabet_size, out_dir):
     toks = np.concatenate([np.load(p)["tokens"] for p in tok_shards]) \
         .astype(np.int32)
     occ_pos, occ_starts = symbol_occurrence(toks, alphabet_size)
-    np.save(out_dir / "occ_token_pos.npy", occ_pos)
+    np.save(out_dir / "occ_pos.npy", occ_pos)
     np.save(out_dir / "occ_starts.npy", occ_starts)
     return len(toks)
 
@@ -181,20 +181,20 @@ def main():
 
     counts = np.stack([np.load(run_dir / f"counts_{s:04d}.npy")
                        for s in range(n_shards)])
-    idx_starts = np.concatenate(([0], np.cumsum(counts.sum(axis=0)))).astype(np.int64)
-    nnz_total = int(idx_starts[-1])
+    starts = np.concatenate(([0], np.cumsum(counts.sum(axis=0)))).astype(np.int64)
+    nnz_total = int(starts[-1])
     print(f"pass 2: merge {nnz_total:,} entries into memmaps")
-    out_rows = open_memmap(out_dir / "idx_token_pos.npy", mode="w+",
+    out_rows = open_memmap(out_dir / "postings_pos.npy", mode="w+",
                            dtype=np.int32, shape=(nnz_total,))
-    out_vals = open_memmap(out_dir / "idx_vals.npy", mode="w+",
+    out_vals = open_memmap(out_dir / "postings_val.npy", mode="w+",
                            dtype=np.float16, shape=(nnz_total,))
     for f0 in range(0, n_features, args.chunk_features):
         f1 = min(f0 + args.chunk_features, n_features)
-        merge_chunk(str(run_dir), out_rows, out_vals, counts, idx_starts, f0, f1)
+        merge_chunk(str(run_dir), out_rows, out_vals, counts, starts, f0, f1)
         print(f"  merged features {f0}-{f1}", flush=True)
     out_rows.flush()
     out_vals.flush()
-    np.save(out_dir / "idx_starts.npy", idx_starts)
+    np.save(out_dir / "postings_starts.npy", starts)
 
     split_map = make_split_map(n_shards, args.train_frac, args.tune_frac)
     fire = np.zeros((n_features, 3), dtype=np.int64)
@@ -202,13 +202,15 @@ def main():
         fire[:, split_map[s]] += counts[s]
     np.save(out_dir / "fire_counts.npy", fire)
 
+    # rf: per-feature firing floor in normalized units, the JumpReLU
+    # threshold over the global max, or zero for a ReLU SAE
     if args.theta_npz:
         theta = np.load(args.theta_npz)["threshold"].astype(np.float64)
         rf = np.where(gmax > 0, theta / safe_max, np.inf).astype(np.float32)
-        rf_mode = "theta_pinned"
+        rf_mode = "jumprelu_threshold"
     else:
         rf = np.zeros(n_features, dtype=np.float32)
-        rf_mode = "relu_zero"
+        rf_mode = "zero"
     np.save(out_dir / "rf.npy", rf)
 
     n_rows = build_occ(tok_shards, n_sym, out_dir)
@@ -224,9 +226,10 @@ def main():
                 sae=dict(model=raw_manifest.get("model", ""),
                          repo=raw_manifest.get("sae_repo", ""),
                          path=raw_manifest.get("sae_path", "")),
-                alphabet=dict(n_symbols=n_sym,
+                alphabet=dict(name=manifest.get("alphabet_name", ""),
+                              n_symbols=n_sym,
                               sha256_16=alphabet_hash(alphabet)),
-                dtypes=dict(idx_token_pos="int32", idx_vals="float16"))
+                dtypes=dict(postings_pos="int32", postings_val="float16"))
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2))
     if not args.keep_runs:
         shutil.rmtree(run_dir)

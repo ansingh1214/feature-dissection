@@ -13,8 +13,8 @@
 #SBATCH --time=08:00:00
 
 set -euo pipefail
+set -a; . .env; set +a
 export OMP_NUM_THREADS=1
-export CUDA_PATH="$HOME/miniforge3/envs/fd/lib/python3.12/site-packages/nvidia/cuda_runtime"
 
 N_GPU=${N_GPU:-4}
 SHARD0=${SHARD0:-0}          # multi-node: node k passes SHARD0=$((k * N_GPU))

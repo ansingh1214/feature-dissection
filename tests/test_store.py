@@ -55,7 +55,7 @@ def _write(tmp_path):
                 postings_starts=starts, occ_pos=occ_pos, occ_starts=occ_starts,
                 rf=RF, fire_counts=fire,
                 meta={"n_rows": int(tokens.size), "n_features": 3,
-                      "nnz_slots": 64, "rf": "theta_pinned",
+                      "nnz_slots": 64, "rf": "jumprelu_threshold",
                       "split": {"train_frac": 0.25, "tune_frac": 0.25},
                       "sae": {"model": "toy"},
                       "alphabet": {"sha256_16": h}})

@@ -1,8 +1,8 @@
 """Provenance logging: every script calls log_provenance() at the end of main().
 
 Writes one JSON per run with the arguments, git hash, input/output file info,
-and a one-line summary. The log directory is FD_LOG_DIR when set, else
-results/logs under the working directory.
+and a one-line summary. The log directory is $FD_RESULTS/logs when FD_RESULTS
+is set, else results/logs under the working directory.
 """
 from __future__ import annotations
 
@@ -15,11 +15,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
-def _git_hash():
+def git_hash():
+    """Current commit, with "+dirty" appended when the tree has uncommitted
+    changes; None outside a repository."""
     try:
         r = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True,
                            text=True, timeout=5, cwd=Path.cwd())
-        return r.stdout.strip() if r.returncode == 0 else None
+        if r.returncode != 0:
+            return None
+        s = subprocess.run(["git", "status", "--porcelain"],
+                           capture_output=True, text=True, timeout=5,
+                           cwd=Path.cwd())
+        return r.stdout.strip() + ("+dirty" if s.stdout.strip() else "")
     except Exception:
         return None
 
@@ -57,18 +64,20 @@ def log_provenance(script_name, args, outputs, summary, *, inputs=None,
         inputs: Optional input name -> path.
         extra: Optional additional keys.
         start_time: Optional UTC start, for wall-clock seconds.
-        log_dir: Overrides FD_LOG_DIR / the default results/logs.
+        log_dir: Overrides the FD_RESULTS-derived default.
     """
     now = datetime.now(timezone.utc)
-    out_dir = Path(log_dir or os.environ.get("FD_LOG_DIR",
-                                             Path.cwd() / "results" / "logs"))
+    if log_dir is None:
+        root = os.environ.get("FD_RESULTS")
+        log_dir = (Path(root) if root else Path.cwd() / "results") / "logs"
+    out_dir = Path(log_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     record = {
         "script": script_name,
         "timestamp_utc": now.isoformat(),
         "sys_argv": sys.argv,
         "args": args if isinstance(args, dict) else vars(args),
-        "git_hash": _git_hash(),
+        "git_hash": git_hash(),
         "python_version": sys.version,
     }
     if start_time:
@@ -79,7 +88,9 @@ def log_provenance(script_name, args, outputs, summary, *, inputs=None,
     record["summary"] = summary
     if extra:
         record.update(extra)
-    path = out_dir / f"{now.strftime('%Y-%m-%d_%H-%M')}_{script_name}.json"
+    # seconds and the pid keep parallel runs of one script from colliding
+    path = out_dir / (f"{now.strftime('%Y-%m-%d_%H-%M-%S')}_{script_name}"
+                      f"_{os.getpid()}.json")
     path.write_text(json.dumps(record, indent=2, default=str))
     print(f"\nProvenance logged: {path}")
     return path

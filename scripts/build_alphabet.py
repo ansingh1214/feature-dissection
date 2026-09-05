@@ -118,7 +118,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     np.save(out / "sym_ids.npy", sym.astype(dtype))
     np.save(out / "sym_starts.npy", starts)
-    np.save(out / "occ_token_pos.npy", pos[occ_order].astype(np.int32))
+    np.save(out / "occ_pos.npy", pos[occ_order].astype(np.int32))
     np.save(out / "occ_starts.npy", occ_starts)
     alphabet = {"symbols": names, "non_target": base["non_target"]}
     (out / "alphabet.json").write_text(json.dumps(alphabet))
