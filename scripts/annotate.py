@@ -8,7 +8,9 @@ per process I so processes never share a file. Each shard opens with a
 header line carrying the basis and fit settings; a resume compares every
 header against the current run and refuses to mix bases. Node-level
 parallelism is external: run one process per GPU with --shard i
---shard-mod N (see jobs/annotate_node.sh).
+--shard-mod N (see jobs/annotate_node.sh). --retry-empty, single process,
+rebuilds the features an earlier run skipped for an empty screen and
+replaces their records in place.
 
 --merge reads the shards back, validates one shared basis, and writes
 annotations.jsonl (one record per feature, basis omitted), annotations.csv
@@ -51,6 +53,9 @@ def parse_args():
                    help="symbol layer over the corpus; default: none")
     p.add_argument("--out-dir", required=True)
     p.add_argument("--merge", action="store_true")
+    p.add_argument("--retry-empty", action="store_true",
+                   help="rebuild features skipped for an empty screen and "
+                        "replace their records; single process only")
     p.add_argument("-t", type=float, default=None,
                    help="firing level (no default forces the decision)")
     p.add_argument("--W", type=int, default=512)
@@ -79,6 +84,8 @@ def parse_args():
     a = p.parse_args()
     if not a.merge and a.t is None:
         p.error("-t is required (the firing level defines the task)")
+    if a.retry_empty and a.shard_mod != 1:
+        p.error("--retry-empty runs as a single process (--shard-mod 1)")
     return a
 
 
@@ -96,14 +103,17 @@ def factory_config(args):
 class ShardWriter:
     """Append-only jsonl shards with a basis header and resume support.
     Files are named by feature range and by the writing process's shard id,
-    so concurrent processes never append to the same file."""
+    so concurrent processes never append to the same file. With retry_empty,
+    features whose record is a skipped empty screen are not done, and their
+    new record replaces the old one in its file."""
 
-    def __init__(self, shard_dir, header, shard):
+    def __init__(self, shard_dir, header, shard, retry_empty=False):
         self.dir = Path(shard_dir)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.header = header
         self.shard = int(shard)
         self.done = set()
+        self.replace = {}
         self._handles = {}
         for p in sorted(self.dir.glob("feat_*.jsonl")):
             with open(p) as f:
@@ -116,7 +126,12 @@ class ShardWriter:
                         f"{p}: basis/fit mismatch with this run -- refusing "
                         f"to resume into a different basis")
                 for line in f:
-                    self.done.add(json.loads(line)["feature"])
+                    r = json.loads(line)
+                    if retry_empty and r["status"] == "skipped" \
+                            and "empty screen" in r["note"]:
+                        self.replace[r["feature"]] = p
+                    else:
+                        self.done.add(r["feature"])
 
     def _handle(self, feature):
         lo = (feature // SHARD_SIZE) * SHARD_SIZE
@@ -132,10 +147,26 @@ class ShardWriter:
         return h
 
     def write(self, rec: dict):
-        h = self._handle(rec["feature"])
-        h.write(json.dumps(rec) + "\n")
-        h.flush()
+        path = self.replace.pop(rec["feature"], None)
+        if path is not None:
+            self._replace(path, rec)
+        else:
+            h = self._handle(rec["feature"])
+            h.write(json.dumps(rec) + "\n")
+            h.flush()
         self.done.add(rec["feature"])
+
+    def _replace(self, path, rec):
+        """Rewrite one shard file with rec in place of its old record."""
+        h = self._handles.pop(path, None)
+        if h is not None:
+            h.close()
+        lines = path.read_text().splitlines()
+        out = [json.dumps(rec) if i and json.loads(l)["feature"] == rec["feature"]
+               else l for i, l in enumerate(lines)]
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text("\n".join(out) + "\n")
+        os.replace(tmp, path)
 
     def close(self):
         for h in self._handles.values():
@@ -161,7 +192,8 @@ def run_census(args, start):
                   fit=dict(solver=args.solver, n_lam=args.n_lam,
                            lam_min_ratio=args.lam_min_ratio),
                   code=dict(version=__version__, git=git_hash()))
-    writer = ShardWriter(Path(args.out_dir) / "shards", header, args.shard)
+    writer = ShardWriter(Path(args.out_dir) / "shards", header, args.shard,
+                         retry_empty=args.retry_empty)
 
     lo, hi = args.features or (0, store.n_features)
     features = [f for f in range(lo, hi)
@@ -170,6 +202,9 @@ def run_census(args, start):
                     if f % args.shard_mod == args.shard) - len(features)
     if n_resumed:
         print(f"[SKIP] {n_resumed} features already in shards")
+    if args.retry_empty:
+        print(f"[RETRY] {len(writer.replace)} features skipped for an empty "
+              f"screen")
     print(f"census: {len(features)} features, engine={args.engine}, "
           f"solver={args.solver}, {args.fit_workers} fit workers")
 
@@ -235,7 +270,8 @@ def run_census(args, start):
         summary=(f"{counts['ok']} ok / {counts['other']} degenerate of "
                  f"{len(features)}, engine={args.engine}, "
                  f"solver={args.solver}, {elapsed:.0f}s"),
-        extra={"basis": header["basis"]}, start_time=start)
+        extra={"basis": header["basis"], "code": header["code"]},
+        start_time=start)
 
 
 def render_predicate(rec, vocab, n_sym, W, top=10):

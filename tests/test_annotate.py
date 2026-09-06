@@ -1,5 +1,6 @@
 """The census driver end-to-end on the toy store: run, resume, merge."""
 import json
+import os
 import subprocess
 import sys
 
@@ -20,7 +21,8 @@ def _run(tmp_path, extra):
     return subprocess.run(cmd, capture_output=True, text=True,
                           env={"PATH": "/usr/bin:/bin",
                                "HOME": str(tmp_path),
-                               "FD_RESULTS": str(tmp_path / "results")})
+                               "FD_RESULTS": str(tmp_path / "results"),
+                               "PYTHONPATH": os.environ.get("PYTHONPATH", "")})
 
 
 def test_census_run_resume_merge(tmp_path):

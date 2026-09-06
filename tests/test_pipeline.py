@@ -2,6 +2,7 @@
 Store -> make_problem -> fit. Non-target positions stay out of the index;
 the planted rule reaches F1 1.0."""
 import json
+import os
 import subprocess
 import sys
 
@@ -48,7 +49,8 @@ def _run(tmp_path, script, extra):
            "--tok-dir", str(tmp_path / "tok")] + extra
     return subprocess.run(cmd, capture_output=True, text=True,
                           env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path),
-                               "FD_RESULTS": str(tmp_path / "results")})
+                               "FD_RESULTS": str(tmp_path / "results"),
+                               "PYTHONPATH": os.environ.get("PYTHONPATH", "")})
 
 
 def test_raw_pipeline_end_to_end(tmp_path):
@@ -145,7 +147,8 @@ def _build_layer(tmp_path, out, extra):
            "--tok-dir", str(tmp_path / "tok"), "--out-dir", str(out)] + extra
     return subprocess.run(cmd, capture_output=True, text=True,
                           env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path),
-                               "FD_RESULTS": str(tmp_path / "results")})
+                               "FD_RESULTS": str(tmp_path / "results"),
+                               "PYTHONPATH": os.environ.get("PYTHONPATH", "")})
 
 
 def test_multi_hot_pipeline(tmp_path):

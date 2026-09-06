@@ -42,6 +42,9 @@ class Record:
             screen) and "error", with the reason in note.
         note: Reason for a degenerate status; "" otherwise.
         basis: Copied from the Problem.
+        screen: Copied from the Problem: "poisson", or "marginal" when no
+            literal cleared the Bonferroni screen and the top literals by
+            p-value were used.
         n_screened: Literal count after screening.
         n_train_pos: Positive count in the train design.
         n_tune_pos: Positive count in the full tune population.
@@ -73,6 +76,7 @@ class Record:
     status: str = "ok"
     note: str = ""
     basis: dict = field(default_factory=dict)
+    screen: str = "poisson"
     n_screened: int = 0
     n_train_pos: int = 0
     n_tune_pos: int = 0
@@ -218,6 +222,7 @@ def fit(problem: Problem, *, solver="activeset", n_lam=75, lam_min_ratio=1e-5,
     X, y = problem.X, problem.y
     n_pos = int(y.sum())
     rec = Record(feature=problem.feature, basis=dict(problem.basis),
+                 screen=problem.screen,
                  n_screened=problem.n_literals, n_train_pos=n_pos,
                  n_tune_pos=problem.tune.n_pos, n_test_pos=problem.test.n_pos,
                  solver=solver)

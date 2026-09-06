@@ -15,6 +15,7 @@ from .store import TRAIN, TUNE, TEST
 
 _MIN_TRAIN, _MIN_TUNE = 10, 5
 SCREEN = "poisson"
+MARGINAL_K = 64   # literals kept when no literal clears the Bonferroni screen
 
 
 class Degenerate(ValueError):
@@ -67,6 +68,15 @@ def poisson_screen(cells, counts, freq, n_valid, W, alphabet_size, *, alpha):
     d = (2 * W + 1) * alphabet_size
     pvals = poisson.sf(counts - 1, np.maximum(expected, 1e-10))
     return np.sort(cells[pvals < alpha / d])
+
+
+def marginal_screen(cells, counts, freq, n_valid, alphabet_size, k):
+    """The k literals with the smallest Poisson p-values, sorted by id; the
+    fallback when no literal clears the Bonferroni screen. Ties break on id."""
+    toks = (cells % alphabet_size).astype(np.int64)
+    expected = n_valid[(cells // alphabet_size).astype(np.int64)] * freq[toks]
+    pvals = poisson.sf(counts - 1, np.maximum(expected, 1e-10))
+    return np.sort(cells[np.lexsort((cells, pvals))[:k]])
 
 
 def sample_neg(rng, store, split, n, exclude_sorted):
@@ -142,7 +152,7 @@ def make_problem(store, feature, cfg: FactoryConfig, *, pools=None,
         gather: A Gather to run the window work; None builds a numpy one.
 
     Raises:
-        Degenerate: Too few positives, or an empty screen.
+        Degenerate: Too few positives, or no window cells at all.
     """
     pools = {} if pools is None else pools
     if gather is None:
@@ -173,8 +183,13 @@ def make_problem(store, feature, cfg: FactoryConfig, *, pools=None,
     cells, counts, n_valid = gather.cell_counts(trp, cfg.W)
     si = poisson_screen(cells, counts, store.symbol_frequency(), n_valid,
                         cfg.W, store.alphabet_size, alpha=cfg.alpha)
+    screen = SCREEN
     if si.size == 0:
-        raise Degenerate(f"feature {feature}: empty screen at W={cfg.W}, "
+        si = marginal_screen(cells, counts, store.symbol_frequency(), n_valid,
+                             store.alphabet_size, MARGINAL_K)
+        screen = "marginal"
+    if si.size == 0:
+        raise Degenerate(f"feature {feature}: no window cells at W={cfg.W}, "
                          f"t={cfg.t}")
 
     X = sp.vstack([gather.design(trp, cfg.W, si),
@@ -195,4 +210,5 @@ def make_problem(store, feature, cfg: FactoryConfig, *, pools=None,
             w_neg=(popn - full[split]) / n_keep if n_keep else 0.0,
             n_pos=int(full[split]), n=int(popn))
     return Problem(feature=int(feature), X=X, y=y, indicators=si,
-                   tune=ev[TUNE], test=ev[TEST], basis=basis(store, cfg))
+                   tune=ev[TUNE], test=ev[TEST], basis=basis(store, cfg),
+                   screen=screen)

@@ -82,6 +82,9 @@ class Problem:
         tune: Eval pool for computing the threshold.
         test: Eval pool for held-out metrics.
         basis: What the numbers mean (alphabet, SAE, t, ...).
+        screen: "poisson" when the literals passed the Bonferroni screen;
+            "marginal" when none did and the top literals by p-value were
+            kept instead.
     """
 
     feature: int
@@ -91,6 +94,7 @@ class Problem:
     tune: EvalPool
     test: EvalPool
     basis: dict
+    screen: str = "poisson"
 
     def __post_init__(self) -> None:
         """Validate dimensions and type."""
@@ -115,7 +119,7 @@ class Problem:
     def to_npz(self, path) -> None:
         """Save the whole problem as one .npz; fit needs nothing else."""
         d = dict(feature=self.feature, y=self.y, indicators=self.indicators,
-                 basis=json.dumps(self.basis))
+                 basis=json.dumps(self.basis), screen=self.screen)
         d.update(_csr_arrays("X", self.X))
         for name, p in (("tune", self.tune), ("test", self.test)):
             d.update(_csr_arrays(f"{name}_X", p.X))
@@ -137,7 +141,8 @@ class Problem:
             return cls(feature=int(d["feature"]), X=_csr_from("X", d),
                        y=d["y"], indicators=d["indicators"],
                        tune=pools["tune"], test=pools["test"],
-                       basis=json.loads(str(d["basis"])))
+                       basis=json.loads(str(d["basis"])),
+                       screen=str(d["screen"]) if "screen" in d else "poisson")
 
 
 def _csr_arrays(prefix, X):
