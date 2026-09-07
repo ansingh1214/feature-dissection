@@ -9,7 +9,9 @@
 # on that node): a fit pool is forked from its producer and shares its
 # memory, so left unpinned the scheduler stacks whole pools onto whichever
 # sockets the producers started on and leaves the others idle. Two
-# processes of 34 workers fill a 72-core socket.
+# processes of 34 workers fill a 72-core socket. Memory prefers the local
+# socket but may spill to another (--preferred, not --membind): a burst of
+# wide problems then slows a little instead of getting the producer killed.
 #SBATCH --account=bhww-dtai-gh
 #SBATCH --partition=ghx4
 #SBATCH --nodes=1
@@ -30,7 +32,7 @@ SHARD_MOD=${SHARD_MOD:-$((N_GPU * PER_GPU))}
 
 for g in $(seq 0 $((N_GPU - 1))); do
   for k in $(seq 0 $((PER_GPU - 1))); do
-    numactl --cpunodebind="$g" --membind="$g" python scripts/annotate.py \
+    numactl --cpunodebind="$g" --preferred="$g" python scripts/annotate.py \
       --index-dir "$INDEX_DIR" --tok-dir "$TOK_DIR" --out-dir "$OUT_DIR" \
       -t "$T" --engine gpu --gpu "$g" \
       --shard $((SHARD0 + g * PER_GPU + k)) --shard-mod "$SHARD_MOD" \

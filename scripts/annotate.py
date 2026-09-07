@@ -25,6 +25,7 @@ Usage:
 """
 import argparse
 import csv
+import ctypes
 import json
 import multiprocessing as mp
 import os
@@ -181,11 +182,19 @@ class ShardWriter:
 def _fit_job(problem, solver, n_lam, lam_min_ratio):
     rec = fit(problem, solver=solver, n_lam=n_lam,
               lam_min_ratio=lam_min_ratio)
+    # hand the heap's free pages back between fits; glibc otherwise keeps
+    # what thousands of freed temporaries left behind
+    ctypes.CDLL("libc.so.6").malloc_trim(0)
     return rec.to_dict()
 
 
 def run_census(args, start):
     t0 = time.time()
+    # the pool forks first: before the CUDA context, and before Store.open
+    # leaves the parent with a 5 GB corpus mapping and a heap of freed shard
+    # buffers that every forked worker would otherwise inherit and slowly
+    # copy on write
+    pool = mp.Pool(args.fit_workers)
     store = Store.open(args.index_dir, args.tok_dir,
                        args.symbol_dir or None)
     cfg = factory_config(args)
@@ -209,8 +218,6 @@ def run_census(args, start):
     print(f"census: {len(features)} features, engine={args.engine}, "
           f"solver={args.solver}, {args.fit_workers} fit workers")
 
-    # the pool must fork BEFORE any CUDA context exists in this process
-    pool = mp.Pool(args.fit_workers)
     if args.engine == "gpu":
         import cupy as cp
         cp.cuda.Device(args.gpu).use()
