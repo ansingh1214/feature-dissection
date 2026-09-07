@@ -2,9 +2,14 @@
 # One census node: N_GPU GPUs, PER_GPU annotate.py processes on each, features
 # split by shard-mod. Parameterized by env; everything else rides annotate.py's
 # own defaults.
-#   INDEX_DIR=... TOK_DIR=... OUT_DIR=... T=0.15 EXTRA="--band-exclude" \
-#     sbatch jobs/annotate_node.sh
+#   INDEX_DIR=... TOK_DIR=... OUT_DIR=... T=0.15 PER_GPU=2 \
+#     EXTRA="--band-exclude --fit-workers 34 --backlog 44" sbatch jobs/annotate_node.sh
 # The SBATCH lines are one site's (a 4-GPU Grace Hopper node); edit for yours.
+# Each process is pinned to the CPU socket of its GPU (socket g serves GPU g
+# on that node): a fit pool is forked from its producer and shares its
+# memory, so left unpinned the scheduler stacks whole pools onto whichever
+# sockets the producers started on and leaves the others idle. Two
+# processes of 34 workers fill a 72-core socket.
 #SBATCH --account=bhww-dtai-gh
 #SBATCH --partition=ghx4
 #SBATCH --nodes=1
@@ -16,7 +21,7 @@
 
 set -euo pipefail
 set -a; . .env; set +a
-export OMP_NUM_THREADS=1
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1   # before python starts: OpenBLAS reads them at load
 
 N_GPU=${N_GPU:-4}
 PER_GPU=${PER_GPU:-1}        # census processes per GPU
@@ -25,7 +30,7 @@ SHARD_MOD=${SHARD_MOD:-$((N_GPU * PER_GPU))}
 
 for g in $(seq 0 $((N_GPU - 1))); do
   for k in $(seq 0 $((PER_GPU - 1))); do
-    python scripts/annotate.py \
+    numactl --cpunodebind="$g" --membind="$g" python scripts/annotate.py \
       --index-dir "$INDEX_DIR" --tok-dir "$TOK_DIR" --out-dir "$OUT_DIR" \
       -t "$T" --engine gpu --gpu "$g" \
       --shard $((SHARD0 + g * PER_GPU + k)) --shard-mod "$SHARD_MOD" \

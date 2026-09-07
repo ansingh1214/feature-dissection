@@ -29,6 +29,11 @@ import json
 import multiprocessing as mp
 import os
 import time
+
+# OpenBLAS fixes its thread count when numpy loads, so the caps must be in
+# the environment before the import below; the fit workers inherit them.
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", os.environ["OMP_NUM_THREADS"])
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -173,10 +178,6 @@ class ShardWriter:
             h.close()
 
 
-def _worker_init():
-    os.environ["OMP_NUM_THREADS"] = "1"
-
-
 def _fit_job(problem, solver, n_lam, lam_min_ratio):
     rec = fit(problem, solver=solver, n_lam=n_lam,
               lam_min_ratio=lam_min_ratio)
@@ -209,7 +210,7 @@ def run_census(args, start):
           f"solver={args.solver}, {args.fit_workers} fit workers")
 
     # the pool must fork BEFORE any CUDA context exists in this process
-    pool = mp.Pool(args.fit_workers, initializer=_worker_init)
+    pool = mp.Pool(args.fit_workers)
     if args.engine == "gpu":
         import cupy as cp
         cp.cuda.Device(args.gpu).use()

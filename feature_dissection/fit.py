@@ -115,15 +115,28 @@ def _fit_one(X, y, sw, lam, *, x0=None, maxiter=500):
     retried once from its endpoint with twice the iteration budget.
     """
     dd = X.shape[1]
+    one_m_y = 1 - y
 
     def obj_grad(theta):
+        # in-place updates: the same operations in the same order as the
+        # plain expression, so every float is identical, with fewer
+        # temporaries streamed through memory
         w, b = theta[:dd], theta[dd]
-        z = np.clip(X.dot(w) + b, -Z_CLIP, Z_CLIP)
+        z = X.dot(w)
+        z += b
+        np.clip(z, -Z_CLIP, Z_CLIP, out=z)
         sig = expit(z)
-        loss = -np.sum(sw * (y * np.log(sig) + (1 - y) * np.log(1 - sig))) \
-            + lam * np.sum(w)
-        r = sw * (sig - y)
-        return loss, np.append(X.T.dot(r) + lam * np.ones(dd), np.sum(r))
+        t = np.log(sig)
+        t *= y
+        u = 1 - sig
+        np.log(u, out=u)
+        u *= one_m_y
+        t += u
+        t *= sw
+        loss = -np.sum(t) + lam * np.sum(w)
+        sig -= y
+        sig *= sw
+        return loss, np.append(X.T.dot(sig) + lam, np.sum(sig))
 
     t0 = np.zeros(dd + 1)
     t0[dd] = -1.0
@@ -219,7 +232,9 @@ def fit(problem: Problem, *, solver="activeset", n_lam=75, lam_min_ratio=1e-5,
     if solver not in ("activeset", "lbfgsb"):
         raise ValueError(f"solver must be 'activeset' or 'lbfgsb', got {solver!r}")
     t_start = time.time()
-    X, y = problem.X, problem.y
+    # float64 data once: scipy upcasts float32 data on every matvec
+    # otherwise, allocating and converting an nnz-sized copy per call
+    X, y = problem.X.astype(np.float64), problem.y
     n_pos = int(y.sum())
     rec = Record(feature=problem.feature, basis=dict(problem.basis),
                  screen=problem.screen,

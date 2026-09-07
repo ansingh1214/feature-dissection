@@ -66,16 +66,25 @@ def best_offset(score: np.ndarray, pool: EvalPool) -> tuple[float, float]:
     cnt = np.diff(np.append(start, score.size))
     pos = np.add.reduceat(ys, start)
 
-    best_f1, best_off, tp, n_pred = 0.0, 0.0, 0.0, 0.0
-    for g in range(uniq.size - 1, -1, -1):
-        tp += float(pos[g]) * pool.w_pos
-        n_pred += float(pos[g]) * pool.w_pos + float(cnt[g] - pos[g]) * pool.w_neg
-        # off admitting exactly the groups with score >= uniq[g]; midpoint of
-        # its valid interval, or one past the lowest score for predict-all.
-        off = -0.5 * (uniq[g] + uniq[g - 1]) if g > 0 else 1.0 - uniq[0]
-        prec = tp / n_pred
-        rec = tp / pool.n_pos
-        f1 = 2 * prec * rec / (prec + rec) if (prec + rec) else 0.0
-        if f1 > best_f1:
-            best_f1, best_off = f1, float(off)
-    return best_f1, best_off
+    # Running sums from the top group down, accumulated in sweep order
+    # (cumsum is sequential), so each F1 equals the scalar loop's value.
+    pos_w = pos[::-1].astype(np.float64) * pool.w_pos
+    neg_w = (cnt[::-1] - pos[::-1]).astype(np.float64) * pool.w_neg
+    tp = np.cumsum(pos_w)
+    n_pred = np.cumsum(pos_w + neg_w)
+    if not n_pred[0] > 0:
+        raise ZeroDivisionError("float division by zero")
+    prec = tp / n_pred
+    rec = tp / pool.n_pos
+    denom = prec + rec
+    f1 = np.zeros_like(prec)
+    nz = denom != 0
+    f1[nz] = 2 * prec[nz] * rec[nz] / denom[nz]
+    k = int(np.argmax(f1))
+    if not f1[k] > 0.0:
+        return 0.0, 0.0
+    g = uniq.size - 1 - k
+    # off admitting exactly the groups with score >= uniq[g]; midpoint of
+    # its valid interval, or one past the lowest score for predict-all.
+    off = -0.5 * (uniq[g] + uniq[g - 1]) if g > 0 else 1.0 - uniq[0]
+    return float(f1[k]), float(off)

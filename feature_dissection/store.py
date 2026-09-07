@@ -128,6 +128,7 @@ class Store:
         self.meta, self.manifest = meta, manifest
         self._alphabet_hash = alpha_hash
         self._freq = None
+        self._population = {}
 
     @classmethod
     def open(cls, index_dir, tok_dir, symbol_dir=None):
@@ -209,8 +210,12 @@ class Store:
         return self._freq
 
     def population(self, split):
-        """Target-eligible token positions in a split."""
-        return int(((self.split_of_pos == split) & self.target_ok).sum())
+        """Target-eligible token positions in a split; a constant per split,
+        counted once (the count scans the whole corpus)."""
+        if split not in self._population:
+            self._population[split] = int(
+                ((self.split_of_pos == split) & self.target_ok).sum())
+        return self._population[split]
 
     def alphabet_hash(self):
         """Hash of the alphabet this store was opened with."""
