@@ -73,6 +73,8 @@ def parse_args():
     p.add_argument("--lam-min-ratio", type=float, default=1e-5)
     p.add_argument("--features", type=int, nargs=2, default=None,
                    help="feature range [start, end); default all")
+    p.add_argument("--features-file", default="",
+                   help="JSON list of feature ids; overrides --features")
     p.add_argument("--shard", type=int, default=0)
     p.add_argument("--shard-mod", type=int, default=1,
                    help="process features with f %% shard-mod == shard")
@@ -205,10 +207,15 @@ def run_census(args, start):
     writer = ShardWriter(Path(args.out_dir) / "shards", header, args.shard,
                          retry_empty=args.retry_empty)
 
-    lo, hi = args.features or (0, store.n_features)
-    features = [f for f in range(lo, hi)
+    if args.features_file:
+        wanted = [int(f) for f in
+                  json.loads(Path(args.features_file).read_text())]
+    else:
+        lo, hi = args.features or (0, store.n_features)
+        wanted = range(lo, hi)
+    features = [f for f in wanted
                 if f % args.shard_mod == args.shard and f not in writer.done]
-    n_resumed = sum(1 for f in range(lo, hi)
+    n_resumed = sum(1 for f in wanted
                     if f % args.shard_mod == args.shard) - len(features)
     if n_resumed:
         print(f"[SKIP] {n_resumed} features already in shards")
