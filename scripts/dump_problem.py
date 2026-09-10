@@ -47,6 +47,8 @@ def parse_args():
     p.add_argument("--W", type=int, default=512)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--band-exclude", action="store_true")
+    p.add_argument("--engine", default="cpu", choices=["cpu", "gpu"])
+    p.add_argument("--gpu", type=int, default=0)
     p.add_argument("--fit", action="store_true",
                    help="also fit each problem and write a record sidecar")
     p.add_argument("--solver", default="activeset",
@@ -87,7 +89,13 @@ def main():
     store = Store.open(args.index_dir, args.tok_dir, args.symbol_dir or None)
     cfg = factory_config(args)
     # the eval pools are drawn once and reused for every feature
-    gather = Gather(store)
+    if args.engine == "gpu":
+        import cupy as cp
+
+        cp.cuda.Device(args.gpu).use()
+        gather = Gather(store, xp=cp)
+    else:
+        gather = Gather(store)
     pools = {}
     fit_cfg = dict(solver=args.solver, n_lam=args.n_lam,
                    lam_min_ratio=args.lam_min_ratio)
@@ -95,7 +103,8 @@ def main():
                 scipy=scipy.__version__, machine=platform.machine(),
                 system=platform.system())
     counts = {"saved": 0, "fitted": 0, "degenerate": 0}
-    print(f"dump: {len(args.features)} features, fit={args.fit}")
+    print(f"dump: {len(args.features)} features, engine={args.engine}, "
+          f"fit={args.fit}")
 
     for f in args.features:
         npz = out / f"feat_{f:06d}.npz"
@@ -121,6 +130,7 @@ def main():
             if rec.status == "ok":
                 line += f", test F1 {rec.test_f1:.4f}"
         print(line)
+        gather.trim()
 
     elapsed = time.time() - t0
     print(f"\n  saved: {counts['saved']}  fitted: {counts['fitted']}  "
