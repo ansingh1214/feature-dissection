@@ -319,3 +319,8 @@ def fit(problem: Problem, *, solver="activeset", n_lam=75, lam_min_ratio=1e-5,
     rec.confusion = conf
     rec.time_s = round(time.time() - t_start, 1)
     return rec
+
+
+def fit_npz(path, **kwargs) -> Record:
+    """Fit a problem saved by Problem.to_npz."""
+    return fit(Problem.from_npz(path), **kwargs)

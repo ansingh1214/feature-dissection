@@ -2,7 +2,7 @@
 import numpy as np
 import scipy.sparse as sp
 
-from feature_dissection.fit import fit
+from feature_dissection.fit import fit, fit_npz
 from feature_dissection.problem import EvalPool, Problem
 
 
@@ -63,3 +63,11 @@ def test_solvers_agree():
     assert a.indicators == r.indicators
     assert a.test_f1 == r.test_f1
     np.testing.assert_allclose(a.weights, r.weights, atol=1e-4)
+
+
+def test_fit_npz_matches_fit(tmp_path):
+    _problem(seed=4).to_npz(tmp_path / "p.npz")
+    a = fit(_problem(seed=4)).to_dict()
+    b = fit_npz(tmp_path / "p.npz").to_dict()
+    a.pop("time_s"), b.pop("time_s")
+    assert a == b
