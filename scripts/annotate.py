@@ -8,21 +8,14 @@ per process I so processes never share a file. Each shard opens with a
 header line carrying the basis and fit settings; a resume compares every
 header against the current run and refuses to mix bases. Node-level
 parallelism is external: run one process per GPU with --shard i
---shard-mod N (see jobs/annotate_node.sh).
-
---merge reads the shards back, validates one shared basis, and writes
-annotations.jsonl (one record per feature, basis omitted), annotations.csv
-(predicates rendered from the alphabet), summary.json, and manifest.json
-(the basis, the fit settings, the code version, the summary).
+--shard-mod N (see jobs/annotate_node.sh). scripts/merge.py turns the shards
+into one run folder.
 
 Usage:
   python scripts/annotate.py --index-dir <index> --tok-dir <toks> -t 0.15 \\
       --band-exclude --engine gpu --out-dir <results>/census_t015
-  python scripts/annotate.py --merge --index-dir <index> --tok-dir <toks> \\
-      --out-dir <results>/census_t015
 """
 import argparse
-import csv
 import ctypes
 import json
 import multiprocessing as mp
@@ -37,15 +30,13 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", os.environ["OMP_NUM_THREADS"])
 from datetime import datetime, timezone
 from pathlib import Path
 
-import numpy as np
-
 from feature_dissection import __version__
 from feature_dissection.factory import (Degenerate, FactoryConfig, basis,
                                         make_problem)
 from feature_dissection.fit import Record, fit
 from feature_dissection.gather import Gather
 from feature_dissection.provenance import git_hash, log_provenance
-from feature_dissection.store import Store, read_alphabet
+from feature_dissection.store import Store
 
 SHARD_SIZE = 256
 
@@ -57,7 +48,6 @@ def parse_args():
     p.add_argument("--symbol-dir", default="",
                    help="symbol layer over the corpus; default: none")
     p.add_argument("--out-dir", required=True)
-    p.add_argument("--merge", action="store_true")
     p.add_argument("-t", type=float, default=None,
                    help="firing level (no default forces the decision)")
     p.add_argument("--W", type=int, default=512)
@@ -86,7 +76,7 @@ def parse_args():
                           ("test-neg-floor", 1_000_000)]:
         p.add_argument(f"--{name}", type=int, default=default)
     a = p.parse_args()
-    if not a.merge and a.t is None:
+    if a.t is None:
         p.error("-t is required (the firing level defines the task)")
     return a
 
@@ -256,89 +246,10 @@ def run_census(args, start):
         start_time=start)
 
 
-def render_predicate(rec, vocab, n_sym, W, top=10):
-    """Human-readable rule from global literal ids and the alphabet."""
-    parts = []
-    for cell in rec["indicators"][:top]:
-        sym, off = cell % n_sym, cell // n_sym - W
-        name = vocab.get(str(sym), f"?{sym}")
-        parts.append(f"{name}@{off:+d}")
-    return " | ".join(parts)
-
-
-def do_merge(args, start):
-    shard_dir = Path(args.out_dir) / "shards"
-    header, records = None, {}
-    for p in sorted(shard_dir.glob("feat_*.jsonl")):
-        with open(p) as f:
-            first = json.loads(f.readline())
-            if header is None:
-                header = first
-            elif (first["basis"], first["fit"]) != \
-                    (header["basis"], header["fit"]):
-                raise SystemExit(f"{p}: mixed basis across shards -- refusing "
-                                 f"to merge")
-            for line in f:
-                r = json.loads(line)
-                records[r["feature"]] = r
-    if header is None:
-        raise SystemExit(f"no shards in {shard_dir}")
-    records = [records[f] for f in sorted(records)]
-    vocab = read_alphabet(args.symbol_dir or args.tok_dir)["symbols"]
-    n_sym, W = header["basis"]["n_sym"], header["basis"]["W"]
-
-    out = Path(args.out_dir)
-    with open(out / "annotations.jsonl", "w") as f:
-        for r in records:
-            f.write(json.dumps({k: v for k, v in r.items() if k != "basis"},
-                               allow_nan=False) + "\n")
-    with open(out / "annotations.csv", "w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["feature", "status", "test_f1", "precision", "recall",
-                    "lift", "tune_f1", "n_nonzero", "best_lam", "off",
-                    "predicate"])
-        for r in records:
-            w.writerow([r["feature"], r["status"], f"{r['test_f1']:.6f}",
-                        f"{r['precision']:.6f}", f"{r['recall']:.6f}",
-                        f"{r['lift']:.4f}", f"{r['tune_f1']:.6f}",
-                        r["n_nonzero"], f"{r['best_lam']:.6g}",
-                        f"{r['off']:.6g}",
-                        render_predicate(r, vocab, n_sym, W)])
-
-    ok = [r for r in records if r["status"] == "ok"]
-    f1s = np.array([r["test_f1"] for r in ok])
-    by_status = {}
-    for r in records:
-        by_status[r["status"]] = by_status.get(r["status"], 0) + 1
-    summary = dict(
-        n_records=len(records), by_status=by_status,
-        f1_mean=float(f1s.mean()) if f1s.size else 0.0,
-        f1_median=float(np.median(f1s)) if f1s.size else 0.0,
-        tiers={t: int((f1s >= t).sum()) for t in (0.5, 0.8, 0.9)})
-    (out / "summary.json").write_text(json.dumps(summary, indent=2))
-    (out / "manifest.json").write_text(json.dumps(
-        dict(header, merged_utc=start.isoformat(), **summary), indent=2))
-
-    print(f"  merged {len(records)} records -> {out}")
-    print(f"  ok: {len(ok)}  f1 median: {summary['f1_median']:.4f}  "
-          f"tiers: {summary['tiers']}")
-    log_provenance(
-        script_name="annotate_merge", args=args,
-        inputs={"shard_dir": str(shard_dir)},
-        outputs={k: str(out / k) for k in
-                 ("annotations.jsonl", "annotations.csv", "summary.json")},
-        summary=(f"{len(records)} records, {len(ok)} ok, "
-                 f"median F1 {summary['f1_median']:.4f}"),
-        extra=summary, start_time=start)
-
-
 def main():
     start = datetime.now(timezone.utc)
     args = parse_args()
-    if args.merge:
-        do_merge(args, start)
-    else:
-        run_census(args, start)
+    run_census(args, start)
 
 
 if __name__ == "__main__":

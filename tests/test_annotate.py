@@ -4,6 +4,8 @@ import os
 import subprocess
 import sys
 
+import pyarrow.parquet as pq
+
 from test_factory import _write_toy
 
 ARGS = ["-t", "0.0", "--W", "2", "--seed", "1", "--neg-ratio", "5",
@@ -18,6 +20,17 @@ def _run(tmp_path, extra):
            "--index-dir", str(tmp_path / "idx"),
            "--tok-dir", str(tmp_path / "tok"),
            "--out-dir", str(tmp_path / "census")] + extra
+    return subprocess.run(cmd, capture_output=True, text=True,
+                          env={"PATH": "/usr/bin:/bin",
+                               "HOME": str(tmp_path),
+                               "FD_RESULTS": str(tmp_path / "results"),
+                               "PYTHONPATH": os.environ.get("PYTHONPATH", "")})
+
+
+def _merge(tmp_path, extra=()):
+    cmd = [sys.executable, "scripts/merge.py",
+           "--tok-dir", str(tmp_path / "tok"),
+           "--out-dir", str(tmp_path / "census"), *extra]
     return subprocess.run(cmd, capture_output=True, text=True,
                           env={"PATH": "/usr/bin:/bin",
                                "HOME": str(tmp_path),
@@ -43,17 +56,33 @@ def test_census_run_resume_merge(tmp_path):
     lines2 = shard.read_text().splitlines()
     assert len(lines2) == len(lines)
 
-    r3 = _run(tmp_path, ["--merge", "-t", "0.0"])
+    r3 = _merge(tmp_path)
     assert r3.returncode == 0, r3.stderr
-    summary = json.loads((tmp_path / "census" / "summary.json").read_text())
-    assert summary["by_status"] == {"ok": 1}
-    assert summary["tiers"]["0.5"] == 1 or summary["tiers"].get(0.5) == 1
-    csv = (tmp_path / "census" / "annotations.csv").read_text()
-    assert "t7@-1" in csv  # the planted literal, rendered from the alphabet
-    merged = json.loads((tmp_path / "census" / "annotations.jsonl").read_text())
-    assert "basis" not in merged and merged["feature"] == 0
-    manifest = json.loads((tmp_path / "census" / "manifest.json").read_text())
+    run = tmp_path / "census"
+    manifest = json.loads((run / "manifest.json").read_text())
     assert manifest["basis"]["t"] == 0.0 and "code" in manifest
+    assert manifest["by_status"] == {"ok": 1}
+    assert manifest["tiers"]["0.5"] == 1
+    assert (run / "alphabet.json").read_text() == \
+        (tmp_path / "tok" / "alphabet.json").read_text()
+
+    table = pq.read_table(run / "annotations.parquet")
+    assert table.num_rows == 1 and "basis" not in table.column_names
+    row = table.to_pylist()[0]
+    assert row["feature"] == 0 and row["status"] == "ok"
+    assert row["screen"] == "poisson" and row["fit"]["solver"] == "activeset"
+    assert row["weights"] == rec["weights"] and row["off"] == rec["off"]
+    n_sym, W = manifest["basis"]["n_sym"], manifest["basis"]["W"]
+    lit = row["indicators"][0]            # the planted literal: t7 at offset -1
+    assert (lit % n_sym, lit // n_sym - W) == (7, -1)
+
+    r4 = _merge(tmp_path)
+    assert r4.returncode == 0 and "[SKIP]" in r4.stdout
+    (run / "alphabet.json").unlink()
+    (tmp_path / "tok" / "alphabet.json").write_text(
+        json.dumps({"symbols": {"0": "x"}, "non_target": []}))
+    r5 = _merge(tmp_path, ["--force"])
+    assert r5.returncode != 0 and "symbol_layer_hash" in r5.stderr
 
 
 def test_construction_failure_is_error(tmp_path):
