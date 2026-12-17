@@ -12,7 +12,6 @@
 # processes of 34 workers fill a 72-core socket. Memory prefers the local
 # socket but may spill to another (--preferred, not --membind): a burst of
 # wide problems then slows a little instead of getting the producer killed.
-#SBATCH --account=bhww-dtai-gh
 #SBATCH --partition=ghx4
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1

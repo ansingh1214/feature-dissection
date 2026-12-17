@@ -38,8 +38,8 @@ class Record:
         feature: SAE feature id.
         status: "ok"; "no_enriched_literal" when lambda_max <= 0;
             "null_model" when no lambda produced a nonzero rule. The census
-            driver adds "skipped" (below the positive floors or an empty
-            screen) and "error", with the reason in note.
+            driver adds "skipped" (below the positive floors or no window
+            cells) and "error", with the reason in note.
         note: Reason for a degenerate status; "" otherwise.
         basis: Copied from the Problem.
         screen: Copied from the Problem: "poisson", or "marginal" when no

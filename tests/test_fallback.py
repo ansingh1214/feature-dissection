@@ -1,5 +1,5 @@
 """A feature with no enriched literal gets the marginal fallback instead of a
-skip, and --retry-empty replaces an earlier empty-screen record in place."""
+skip, in make_problem and in the census."""
 import json
 import os
 import subprocess
@@ -78,34 +78,12 @@ def _run(tmp_path, extra):
                                "PYTHONPATH": os.environ.get("PYTHONPATH", "")})
 
 
-def test_retry_empty_replaces_in_place(tmp_path):
+def test_census_marginal_record(tmp_path):
     _write_toy_two(tmp_path)
     r = _run(tmp_path, ARGS)
     assert r.returncode == 0, r.stderr
     shard = tmp_path / "census" / "shards" / "feat_000000-000255.s0.jsonl"
     lines = shard.read_text().splitlines()
     recs = {json.loads(l)["feature"]: json.loads(l) for l in lines[1:]}
+    assert recs[0]["screen"] == "poisson" and recs[0]["status"] == "ok"
     assert recs[1]["screen"] == "marginal" and recs[1]["status"] == "ok"
-    # rewrite feature 1 as an earlier run would have left it
-    old = dict(recs[1], status="skipped", note="feature 1: empty screen at W=2, t=0.0",
-               indicators=[], weights=[], test_f1=0.0, screen="poisson")
-    shard.write_text("\n".join([lines[0]] + [
-        json.dumps(old) if json.loads(l)["feature"] == 1 else l for l in lines[1:]]) + "\n")
-
-    r = _run(tmp_path, ARGS)                        # plain resume: nothing to do
-    assert r.returncode == 0 and "[SKIP] 2 features" in r.stdout
-    assert shard.read_text().splitlines()[1:] == [
-        json.dumps(old) if json.loads(l)["feature"] == 1 else l for l in lines[1:]]
-
-    r = _run(tmp_path, ARGS + ["--retry-empty"])
-    assert r.returncode == 0, r.stderr
-    assert "[RETRY] 1 features" in r.stdout
-    new_lines = shard.read_text().splitlines()
-    assert len(new_lines) == len(lines) and new_lines[0] == lines[0]
-    new = {json.loads(l)["feature"]: json.loads(l) for l in new_lines[1:]}
-    assert new[0] == recs[0]
-    assert new[1]["status"] == "ok" and new[1]["screen"] == "marginal"
-    assert new[1]["indicators"] == recs[1]["indicators"]
-
-    r = _run(tmp_path, ARGS + ["--retry-empty", "--shard-mod", "2"])
-    assert r.returncode != 0 and "single process" in r.stderr

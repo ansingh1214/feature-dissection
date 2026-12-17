@@ -10,17 +10,11 @@ dist/
 .env
 data/
 results/
-legacy/
 *.npy
 *.npz
-
-# the demo's tiny bundled dataset IS shipped -- negation must follow the *.npz rule
-!demo/dataset/*.npz
 
 # editors / OS
 .vscode/
 .idea/
 .DS_Store
 *.swp
-configs/
-experiments/

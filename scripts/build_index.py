@@ -216,6 +216,11 @@ def main():
     n_rows = build_occ(tok_shards, n_sym, out_dir)
     assert n_rows == int(row_offs[-1]), "token rows != manifest total"
 
+    sae = dict(model=raw_manifest.get("model", ""),
+               repo=raw_manifest.get("sae_repo", ""),
+               path=raw_manifest.get("sae_path", ""))
+    if "model_source" in raw_manifest:
+        sae["model_source"] = raw_manifest["model_source"]
     meta = dict(n_rows=n_rows, nnz_total=nnz_total, n_shards=n_shards,
                 nnz_slots=args.nnz_slots, n_features=n_features,
                 rf=rf_mode, theta_npz=str(args.theta_npz),
@@ -223,9 +228,7 @@ def main():
                 split=dict(train_frac=args.train_frac,
                            tune_frac=args.tune_frac),
                 dead_features=int((gmax == 0).sum()),
-                sae=dict(model=raw_manifest.get("model", ""),
-                         repo=raw_manifest.get("sae_repo", ""),
-                         path=raw_manifest.get("sae_path", "")),
+                sae=sae,
                 alphabet=dict(name=manifest.get("alphabet_name", ""),
                               n_symbols=n_sym,
                               sha256_16=alphabet_hash(alphabet)),

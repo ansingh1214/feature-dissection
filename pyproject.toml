@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,8 @@ name = "feature-dissection"
 description = "Deterministic annotation of SAE features as falsifiable monotone-LTF predicates, evaluated at natural prevalence"
 readme = "README.md"
 requires-python = ">=3.11"
-license = {file = "LICENSE"}
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{name = "Aditya N. Singh", email = "ansingh@uchicago.edu"}]
 dynamic = ["version"]
 dependencies = [
@@ -19,7 +20,8 @@ dependencies = [
 # producing activations (model + SAE forward passes)
 encode = [
     "torch>=2.3",
-    "transformers>=4.44",
+    "transformers>=4.56",
+    "datasets>=2.16",
 ]
 # the GPU census engine
 gpu = [

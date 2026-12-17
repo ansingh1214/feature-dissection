@@ -13,8 +13,10 @@ Output: <out-dir>/regions_NNNN.npz (doc_idx, start, end, sym)
         + symbols.json + meta.json
 
 Usage:
-  python scripts/protein/make_regions.py
-  python scripts/protein/make_regions.py --min-instances 20
+  python scripts/protein/make_regions.py --tsv <tsv> --shards-dir <toks> \\
+      --out-dir <regions>
+  python scripts/protein/make_regions.py --tsv <tsv> --shards-dir <toks> \\
+      --out-dir <regions> --min-instances 20
 """
 import argparse
 import csv

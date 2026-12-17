@@ -19,7 +19,7 @@ MARGINAL_K = 64   # literals kept when no literal clears the Bonferroni screen
 
 
 class Degenerate(ValueError):
-    """Nothing to annotate: too few positives, or an empty screen."""
+    """Nothing to annotate: too few positives, or no window cells."""
 
 
 @dataclass(frozen=True)

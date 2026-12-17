@@ -15,7 +15,11 @@ pre-truncation nonzero count.
 GPU, one process per GPU, sharded by --shard-ids.
 
 Usage:
-  python scripts/protein/encode.py --shard-ids 0 1 2 3 --gpu 0
+  python scripts/protein/encode.py --shard-ids 0 1 2 3 --gpu 0 \\
+      --esm-dir <esm2> --model-id facebook/esm2_t33_650M_UR50D \\
+      --sae-path <ae.pt> --sae-repo Elana/InterPLM-esm2-650m \\
+      --sae-file layer_33/ae_unnormalized.pt \\
+      --shards-dir <toks> --act-root <acts>
 """
 import argparse
 import json

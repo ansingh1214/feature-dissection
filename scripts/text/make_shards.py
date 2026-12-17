@@ -20,13 +20,12 @@ Output: <output-dir>/shard_NNNN.npz (tokens, boundaries, doc_ids)
         + manifest.json + alphabet.json
 
 Usage:
-  python scripts/text/make_shards.py               # Pile 500M, 500 shards
+  python scripts/text/make_shards.py --output-dir <toks>   # Pile 500M, 500 shards
   python scripts/text/make_shards.py --dataset Skylion007/openwebtext \\
-      --target-tokens 5000000 --n-shards 20 --seed 42 --output-dir data/text/shards
+      --target-tokens 5000000 --n-shards 20 --seed 42 --output-dir <toks>
 """
 import argparse
 import hashlib
-import json
 import time
 from datetime import datetime, timezone
 from pathlib import Path

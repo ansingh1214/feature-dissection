@@ -38,8 +38,8 @@ def _write_raw(tmp_path):
         expected_f0.append(np.flatnonzero(fires & (toks != BOS)) + off)
         off += n
     (raw / "manifest.json").write_text(json.dumps(
-        {"n_features": 2, "model": "toy", "sae_repo": "toy",
-         "sae_path": "toy.npz"}))
+        {"n_features": 2, "model": "toy", "model_source": "toy-mirror",
+         "sae_repo": "toy", "sae_path": "toy.npz"}))
     return raw, np.concatenate(expected_f0)
 
 
@@ -68,7 +68,9 @@ def test_raw_pipeline_end_to_end(tmp_path):
     assert r.returncode == 0, r.stderr
 
     st = Store.open(tmp_path / "idx2", tmp_path / "tok")
-    assert st.meta["sae"]["model"] == "toy" and st.meta["rf"] == "zero"
+    assert st.meta["sae"] == {"model": "toy", "repo": "toy", "path": "toy.npz",
+                              "model_source": "toy-mirror"}
+    assert st.meta["rf"] == "zero"
     np.testing.assert_array_equal(st.firing_positions(0, 0.0), expected_f0)
     # feature 1 fires everywhere; the index keeps only target-eligible positions
     assert st.firing_positions(1, 0.0).size == int(st.target_ok.sum())

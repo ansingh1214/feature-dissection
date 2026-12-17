@@ -24,8 +24,7 @@ from pathlib import Path
 import numpy as np
 
 from feature_dissection.provenance import log_provenance
-from feature_dissection.store import (alphabet_hash, read_alphabet,
-                                      shard_paths, symbol_occurrence)
+from feature_dissection.store import alphabet_hash, read_alphabet, shard_paths
 
 
 def parse_args():

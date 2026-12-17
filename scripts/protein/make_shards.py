@@ -15,8 +15,9 @@ Output: <output-dir>/shard_NNNN.npz (tokens, boundaries, doc_ids, accessions)
         + manifest.json + alphabet.json
 
 Usage:
-  python scripts/protein/make_shards.py
-  python scripts/protein/make_shards.py --n-shards 80 --seed 42
+  python scripts/protein/make_shards.py --fasta <fasta> --output-dir <toks>
+  python scripts/protein/make_shards.py --fasta <fasta> --output-dir <toks> \\
+      --n-shards 80 --seed 42
 """
 import argparse
 import gzip

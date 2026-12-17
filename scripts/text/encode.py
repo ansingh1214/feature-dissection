@@ -13,7 +13,8 @@ n_features off W_enc's shape. GPU, one process per GPU, sharded by
 every count comes from the loaded arrays.
 
 Usage:
-  python scripts/text/encode.py --shard-ids 0 1 2 3 --gpu 0
+  python scripts/text/encode.py --shard-ids 0 1 2 3 --gpu 0 \\
+      --shards-dir <toks> --act-root <acts>
 """
 import argparse
 import json
@@ -41,6 +42,8 @@ def parse_args():
     p.add_argument("--shard-ids", type=int, nargs="+", required=True)
     p.add_argument("--model", default="unsloth/gemma-2-2b",
                    help="base model repo (google/gemma-2-2b is gated)")
+    p.add_argument("--model-id", default="google/gemma-2-2b",
+                   help="the model's Hugging Face id, recorded in the manifest")
     p.add_argument("--sae-repo", default="google/gemma-scope-2b-pt-res")
     p.add_argument("--gs-layer", type=int, default=19,
                    help="0-based block index; residual read after this block")
@@ -161,7 +164,8 @@ def main():
     W_enc, b_enc, threshold = load_sae_encoder(args, device)
     print(f"  W_enc{tuple(W_enc.shape)}  nnz={args.nnz}")
     (out_dir / "manifest.json").write_text(json.dumps(dict(
-        n_features=int(W_enc.shape[1]), model=args.model,
+        n_features=int(W_enc.shape[1]), model=args.model_id,
+        model_source=args.model,
         sae_repo=args.sae_repo, sae_path=sae_path(args),
         nnz_raw=args.nnz), indent=2))
 
