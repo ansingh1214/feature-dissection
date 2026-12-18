@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 504 202" width="504" height="202" role="img" aria-labelledby="title desc"
+     font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', 'DejaVu Sans Mono', monospace">
+<title id="title">How the annotation of f27607 scores the token "as" in three sentences</title>
+<desc id="desc">Each row scores the token "as" at offset 0. In "was about twice as", only "as" has a weight (0.98) and the sum 0.98 stops short of the threshold 1. In "such good tools as", "such" is three positions back, where it has no weight, and the sum is again 0.98. In "sell tools such as", "such" is one position back and adds 0.52; the sum 1.50 crosses the threshold and the feature fires on "as", which is shaded.</desc>
+<!-- light theme. Colours: ink #1f2328, mid #59636e, wt #C55100, b98 #C55100, b52 #E08C4B, thr #406D7E, rose #D9BECF, green #00855F.
+     The dark file is the same drawing with these values swapped.
+     The tokenizer marker (U+2581) is drawn as a small rect before each word,
+     because some monospace fonts have no glyph for it. -->
+<!-- header: the offset ruler on the left, the threshold on the right -->
+<text font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" fill="#59636e" x="16" y="14" font-size="12">offset from the scored token</text>
+<text fill="#59636e" x="51" y="31" font-size="12" text-anchor="middle">-3</text>
+<text fill="#59636e" x="109.2" y="31" font-size="12" text-anchor="middle">-2</text>
+<text fill="#59636e" x="171.6" y="31" font-size="12" text-anchor="middle">-1</text>
+<text fill="#1f2328" x="221.4" y="31" font-size="12" font-weight="600" text-anchor="middle">0</text>
+<text font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" fill="#59636e" x="252" y="31" font-size="12">sum of weights</text>
+<text font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" fill="#406D7E" x="411" y="14" font-size="12" font-weight="600">threshold 1</text>
+<!-- row 1: only the literal at offset 0 is present -->
+<text fill="#59636e" x="16" y="60" font-size="14">…</text>
+<rect fill="#59636e" x="34.7" y="61.5" width="7.4" height="2"/><text fill="#59636e" x="42.6" y="60" font-size="14">was</text>
+<rect fill="#59636e" x="84.5" y="61.5" width="7.4" height="2"/><text fill="#59636e" x="92.4" y="60" font-size="14">about</text>
+<rect fill="#59636e" x="146.9" y="61.5" width="7.4" height="2"/><text fill="#59636e" x="154.8" y="60" font-size="14">twice</text>
+<rect fill="#1f2328" x="209.3" y="61.5" width="7.4" height="2"/><text fill="#1f2328" x="217.2" y="60" font-size="14">as</text>
+<text fill="#C55100" x="221.4" y="81" font-size="13" text-anchor="middle">0.98</text>
+<text fill="#59636e" x="252" y="81" font-size="13">=</text>
+<text fill="#1f2328" x="267.6" y="81" font-size="13">0.98</text>
+<rect fill="#C55100" x="252" y="48.5" width="147" height="12" rx="1"/>
+<!-- row 2: such is three positions back, where it has no literal -->
+<text fill="#59636e" x="16" y="114" font-size="14">…</text>
+<rect fill="#1f2328" x="30.5" y="115.5" width="7.4" height="2"/><text fill="#1f2328" x="38.4" y="114" font-size="14">such</text>
+<rect fill="#59636e" x="88.7" y="115.5" width="7.4" height="2"/><text fill="#59636e" x="96.6" y="114" font-size="14">good</text>
+<rect fill="#59636e" x="146.9" y="115.5" width="7.4" height="2"/><text fill="#59636e" x="154.8" y="114" font-size="14">tools</text>
+<rect fill="#1f2328" x="209.3" y="115.5" width="7.4" height="2"/><text fill="#1f2328" x="217.2" y="114" font-size="14">as</text>
+<text fill="#59636e" x="51" y="135" font-size="13" text-anchor="middle">0</text>
+<text fill="#C55100" x="221.4" y="135" font-size="13" text-anchor="middle">0.98</text>
+<text fill="#59636e" x="196.5" y="135" font-size="13" text-anchor="middle">+</text>
+<text fill="#59636e" x="252" y="135" font-size="13">=</text>
+<text fill="#1f2328" x="267.6" y="135" font-size="13">0.98</text>
+<rect fill="#C55100" x="252" y="102.5" width="147" height="12" rx="1"/>
+<!-- row 3: such at -1 and as at 0, both literals present; the feature fires on as -->
+<rect fill="#D9BECF" x="204.8" y="152.5" width="33.2" height="22" rx="3"/>
+<text fill="#59636e" x="16" y="168" font-size="14">…</text>
+<rect fill="#59636e" x="30.5" y="169.5" width="7.4" height="2"/><text fill="#59636e" x="38.4" y="168" font-size="14">sell</text>
+<rect fill="#59636e" x="84.5" y="169.5" width="7.4" height="2"/><text fill="#59636e" x="92.4" y="168" font-size="14">tools</text>
+<rect fill="#1f2328" x="151.1" y="169.5" width="7.4" height="2"/><text fill="#1f2328" x="159" y="168" font-size="14">such</text>
+<rect fill="#1f2328" x="209.3" y="169.5" width="7.4" height="2"/><text fill="#1f2328" x="217.2" y="168" font-size="14">as</text>
+<text fill="#C55100" x="171.6" y="189" font-size="13" text-anchor="middle">0.52</text>
+<text fill="#C55100" x="221.4" y="189" font-size="13" text-anchor="middle">0.98</text>
+<text fill="#59636e" x="196.5" y="189" font-size="13" text-anchor="middle">+</text>
+<text fill="#59636e" x="252" y="189" font-size="13">=</text>
+<text fill="#00855F" x="267.6" y="189" font-size="13" font-weight="700">1.50</text>
+<rect fill="#C55100" x="252" y="156.5" width="147" height="12" rx="1"/>
+<rect fill="#E08C4B" x="406" y="156.5" width="71" height="12" rx="1"/>
+<!-- threshold: blocks start at x=252 and span 150 px per unit weight; the line begins at 1 (x=402).
+     Each 0.98 block ends at x=399, 3 px short. In row 3 the 0.52 block runs from 0.98 to 1.50
+     and is drawn only from x=406, so the line stays clear. -->
+<line fill="none" stroke="#406D7E" stroke-linecap="round" x1="402.8" y1="6" x2="402.8" y2="176" stroke-width="1.5"/>
+</svg>

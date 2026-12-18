@@ -23,6 +23,7 @@ encode = [
     "torch>=2.3",
     "transformers>=4.56",
     "datasets>=2.16",
+    "zstandard",
 ]
 # the GPU census engine
 gpu = [
