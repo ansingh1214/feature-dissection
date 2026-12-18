@@ -1,6 +1,7 @@
 # feature-dissection
 
-Code and annotations for "Executable annotations of SAE features"
+Code and annotations for
+[Executable annotations of SAE features](https://arxiv.org/abs/2612.29416)
 (ICLR 2027).
 
 Each SAE feature is annotated as a monotone linear threshold function
@@ -156,7 +157,9 @@ If you use the code or the annotations, please cite:
     title={Executable annotations of SAE features},
     author={Aditya N. Singh},
     booktitle={International Conference on Learning Representations},
-    year={2027}
+    year={2027},
+    url={https://openreview.net/forum?id=FXK4dgnR5a},
+    note={arXiv:2612.29416}
 }
 ```
 
